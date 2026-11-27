@@ -1,0 +1,1918 @@
+---
+title: "Synthea Hospital: xəstəxana datasının təhlili"
+author: "Ulkar Bayramova"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+     toc: true
+     toc_float: true   
+     
+   
+
+---
+
+## Setup
+
+```{r setup, include=TRUE,message=FALSE,warning=FALSE}
+
+library(data.table)
+library(dplyr)
+library(lubridate)
+library(stringr)
+library(ggplot2)
+library(kableExtra)
+
+# Data faylları bu .Rmd faylı ilə eyni qovluqda olmalıdır
+patients = readRDS("patients.rds")
+encounters = readRDS("encounters.rds")
+observations = readRDS("observations.rds")
+
+```
+
+## Lazımsız sütunların və dublikatların silinməsi
+
+```{r lazim_olmayan_sutunlarin_silinmesi, include=TRUE,message=FALSE,warning=FALSE,echo=TRUE}
+
+pat = patients[, .(ID, BIRTHDATE, DEATHDATE, MARITAL, RACE, ETHNICITY, GENDER)]
+
+enc = encounters[, .(ID, DATE, PATIENT, DESCRIPTION, REASONDESCRIPTION)]
+
+dublikat_pat = sum(duplicated(patients))
+dublikat_enc = sum(duplicated(encounters))
+dublikat_obs = sum(duplicated(observations))
+obs_all = unique(observations)
+
+```
+
+## Yaş və ölüm statusu
+
+```{r yeni_sutunlar,include=TRUE,message=FALSE,warning=FALSE,echo=TRUE }
+
+son_tarix = max(c(max(encounters$DATE), max(patients$BIRTHDATE), max(patients$DEATHDATE, na.rm = TRUE)))
+
+pat[, olu := !is.na(DEATHDATE)]
+
+pat[, yas := interval(BIRTHDATE, fifelse(olu, DEATHDATE, son_tarix)) %/% years(1)]
+
+```
+
+
+
+## Kategoriyalar
+
+```{r kategoriyalar, include=TRUE,message=FALSE,warning=FALSE,echo=TRUE}
+
+pat = pat |> mutate(
+  yas_cat = case_when(
+    yas >= 0 & yas < 10 ~ "0=<10",
+    yas >= 10 & yas < 20 ~ "10=<20",
+    yas >= 20 & yas < 30 ~ "20=<30",
+    yas >= 30 & yas < 40 ~ "30=<40",
+    yas >= 40 & yas < 50 ~ "40=<50",
+    yas >= 50 & yas < 60 ~ "50=<60",
+    yas >= 60 & yas < 70 ~ "60=<70",
+    yas >= 70 & yas < 80 ~ "70=<80",
+    yas >= 80 & yas < 90 ~ "80=<90",
+    yas >= 90 ~ "90+",
+    TRUE ~ "Xəta var"),
+  cins = case_when(
+    GENDER == "M" ~ "Kişi",
+    GENDER == "F" ~ "Qadın",
+    TRUE ~ "Xəta var"),
+  aile_veziyyeti = case_when(
+    MARITAL == "M" ~ "Evli",
+    MARITAL == "S" ~ "Subay",
+    TRUE ~ "Məlum deyil"),
+  irq = case_when(
+    RACE == "white" ~ "Ağ",
+    RACE == "hispanic" ~ "İspan/Latin",
+    RACE == "black" ~ "Qara",
+    RACE == "asian" ~ "Asiyalı",
+    RACE == "native" ~ "Yerli",
+    TRUE ~ "Xəta var"))
+
+setDT(pat)
+
+pat[, yas_cat := factor(yas_cat, levels = c("0=<10", "10=<20", "20=<30", "30=<40", "40=<50",
+                                            "50=<60", "60=<70", "70=<80", "80=<90", "90+"))]
+
+```
+
+
+## Müraciət növlərinin və səbələrinin  qruplaşdırılması
+
+```{r muraciet_novu,include=TRUE,message=FALSE,warning=FALSE,echo=TRUE}
+
+setDT(enc)
+
+enc[, tip := tolower(trimws(DESCRIPTION))]
+
+enc[, muraciet_qrupu := case_when(
+  
+  tip %like% "obstetric" & tip %like% "emergency" ~
+    "Hamiləlik — təcili",
+  
+  tip %like% "emergency" ~
+    "Təcili",
+  
+  tip %like% "prenatal|obstetric" ~
+    "Hamiləlik — planlı izləmə",
+  
+  tip %like% "check-up" ~
+    "Profilaktik müayinə",
+  
+  tip %like% "death certification" ~
+    "Ölüm qeydiyyatı",
+  
+  tip %like% "domiciliary|rest home" ~
+    "Evdə / qayğı müəssisəsində xidmət",
+  
+  tip %like% "drug addiction|drug rehabilitation" ~
+    "Asılılıq müalicəsi",
+  
+  tip %like% "asthma|allergic" ~
+    "Astma / allergiya",
+  
+  tip %like% "admission|inpatient" ~
+    "Stasionar qəbul",
+  
+  tip %like% "procedure" ~
+    "Prosedur",
+  
+  tip %like% "outpatient|office|symptom|problem|consultation|patient-initiated" ~
+    "Digər müraciət / konsultasiya",
+  
+  TRUE ~ "Digər / təsnif edilməyib"
+)]
+
+## Müraciət səbəblərinin qruplaşdırılması
+
+enc[, sebeb := tolower(trimws(REASONDESCRIPTION))]
+
+enc[, muraciet_sebebi := case_when(
+  
+  is.na(sebeb) | sebeb == "" ~ "Səbəb göstərilməyib",
+  
+  sebeb %like% "suicid|overdose" ~ "Doza aşımı və özünə zərər",
+  
+  sebeb %like% "malignant|neoplasm|cancer|carcinoma" ~ "Onkoloji xəstəliklər",
+  
+  sebeb %like% "appendicitis|molars|polyp|bleeding|chronic obstructive|emphysema|neuropathy" ~ "Digər xəstəliklər",
+  
+  sebeb %like% "pregnan|fetus|ovum|uterine" ~ "Hamiləlik",
+  
+  sebeb %like% "sinusitis|pharyngitis|bronchitis|sore throat|otitis|pneumonia" ~ "Tənəffüs yolu və LOR infeksiyaları",
+  
+  sebeb %like% "asthma|rhinitis|dermatitis" ~ "Astma və allergiya",
+  
+  sebeb %like% "attention deficit|alzheimer" ~ "Psixi və nevroloji pozuntular",
+  
+  sebeb %like% "fracture|injury|rupture|concussion|burn|bullet" ~ "Travmalar",
+  
+  sebeb %like% "urinary|cystitis|pyelonephritis" ~ "Sidik yolu infeksiyaları",
+  
+  sebeb %like% "osteoarthritis|fibromyalgia|gout|rheumatoid|lupus|chronic pain" ~ "Dayaq-hərəkət və xroniki ağrı",
+  
+  TRUE ~ "Xeta var"
+)]
+
+```
+
+## Müşahidə dövrünün tarixləri
+
+```{r musahide_tarixleri, include=TRUE,message=FALSE,warning=FALSE}
+
+# Musahide dovrunun baslangici: olum qeydiyyati olmayan ilk muraciet
+baslangic = min(enc[muraciet_qrupu != "Ölüm qeydiyyatı", DATE])
+
+# Musahide dovrunun sonu: son muraciet
+bitis = max(enc$DATE)
+
+# Ilk tam ay: baslangicdan sonraki ayin 1-i
+ilk_tam_ay = ceiling_date(baslangic, "month")
+
+# Son tam ayin son gunu: bitis ayindan evvelki gun
+son_tam_gun = floor_date(bitis, "month") - 1
+
+# Tam iller: baslangic ilinden sonraki il ve bitis ilinden evvelki il
+ilk_tam_il = year(baslangic) + 1
+son_tam_il = year(bitis) - 1
+
+```
+
+## Klinik göstəricilər
+
+```{r klinik_olcu, include=TRUE,message=FALSE,warning=FALSE}
+
+olcu_map = data.table(
+  DESCRIPTION = c("Body Mass Index", "Systolic Blood Pressure", "Diastolic Blood Pressure",
+                  "Hemoglobin A1c/Hemoglobin.total in Blood", "Glucose", "Total Cholesterol",
+                  "Low Density Lipoprotein Cholesterol", "High Density Lipoprotein Cholesterol",
+                  "Triglycerides"),
+  parametr = c("bmi", "sbp", "dbp", "hba1c", "qlukoza", "xolesterin",
+               "ldl", "hdl", "trigliserid"))
+
+obs = obs_all[DESCRIPTION %in% olcu_map$DESCRIPTION, .(PATIENT, DATE, DESCRIPTION, VALUE)]
+
+obs = left_join(obs, olcu_map, by = "DESCRIPTION")
+setDT(obs)
+
+obs[, deyer := as.numeric(VALUE)]
+
+# Mumkun olmayan HbA1c deyerleri (0 ve menfi): evvelce saxlayiriq
+anomaliya_hba1c = obs[parametr == "hba1c" & deyer <= 0]
+
+# Mumkun olmayan HDL deyerleri (0): Anomaliyalar ucun saxlayiriq
+anomaliya_hdl = obs[parametr == "hdl" & deyer <= 0]
+
+# Qeyri-adi, amma mumkun HbA1c deyerleri (0-4%): yalniz qeyd edirik, silmirik
+asagi_hba1c = obs[parametr == "hba1c" & deyer > 0 & deyer < 4]
+
+# Mumkun olmayan deyerleri analizden cixaririq
+obs = obs[!(parametr %in% c("hba1c", "hdl") & deyer <= 0)]
+
+# Her pasiyentin her gosterici uzre son olcusu
+son_olcu = obs |> arrange(PATIENT, parametr, DATE) |> group_by(PATIENT, parametr) |> summarise(deyer = last(deyer))
+setDT(son_olcu)
+
+son_olcu = dcast(son_olcu, PATIENT ~ parametr, value.var = "deyer")
+
+# Her pasiyentin son olcu tarixi
+son_olcu_tarixi = obs[, .(son_olcu_tarixi = max(DATE)), by = PATIENT]
+
+```
+
+## Klinik risk kateqoriyaları
+
+```{r klinik_cedvel,include=TRUE,message=FALSE,warning=FALSE,echo=TRUE}
+# Pasiyentlere olculeri ve son olcu tarixini elave edirik
+klinik_tam = left_join(pat, son_olcu, by = c("ID" = "PATIENT"))
+klinik_tam = left_join(klinik_tam, son_olcu_tarixi, by = c("ID" = "PATIENT"))
+setDT(klinik_tam)
+
+# Klinik analiz ucun yas: olenlerde olum yasi, saglarda son olcu anindaki yas
+klinik_tam[, yas := fifelse(olu | is.na(son_olcu_tarixi), yas,
+                            interval(BIRTHDATE, son_olcu_tarixi) %/% years(1))]
+
+# Butun yetkin pasiyentler (olcusu olmayanlar da)
+klinik_tam = klinik_tam[yas >= 18]
+
+# Yas qruplari yeni yasa gore
+klinik_tam[, yas_cat := case_when(
+  yas >= 18 & yas < 30 ~ "18=<30",
+  yas >= 30 & yas < 40 ~ "30=<40",
+  yas >= 40 & yas < 50 ~ "40=<50",
+  yas >= 50 & yas < 60 ~ "50=<60",
+  yas >= 60 & yas < 70 ~ "60=<70",
+  yas >= 70 & yas < 80 ~ "70=<80",
+  yas >= 80 & yas < 90 ~ "80=<90",
+  yas >= 90 ~ "90+",
+  TRUE ~ "Xəta var")]
+klinik_tam[, yas_cat := factor(yas_cat, levels = c("18=<30", "30=<40", "40=<50",
+                                                   "50=<60", "60=<70", "70=<80", "80=<90", "90+"))]
+
+# Melumat catismazligi: her gosterici uzre bos xanalarin sayi ve payi
+bos_say = colSums(is.na(klinik_tam[, .(bmi, sbp, dbp, hba1c, qlukoza, xolesterin, ldl, hdl, trigliserid)]))
+
+catismazliq = data.table(gosterici = names(bos_say), bos_say = bos_say)
+catismazliq[, bos_faiz := round(100 * bos_say / nrow(klinik_tam), 1)]
+
+# Analiz ucun: en azi bir olcusu olan pasiyentler
+klinik = klinik_tam[ID %in% son_olcu$PATIENT]
+
+klinik[, bmi_cat := case_when(
+  bmi < 18.5 ~ "Zəif",
+  bmi >= 18.5 & bmi < 25 ~ "Normal",
+  bmi >= 25 & bmi < 30 ~ "Artıq çəki",
+  bmi >= 30 ~ "Piylənmə",
+  TRUE ~ "Məlum deyil")]
+
+klinik[, tezyiq_cat := case_when(
+  sbp < 120 & dbp < 80 ~ "Normal",
+  sbp < 130 & dbp < 80 ~ "Yüksəlmiş",
+  sbp < 140 & dbp < 90 ~ "Hipertoniya 1",
+  sbp >= 140 | dbp >= 90 ~ "Hipertoniya 2",
+  TRUE ~ "Məlum deyil")]
+
+klinik[, diabet_cat := case_when(
+  hba1c < 5.7 ~ "Normal",
+  hba1c >= 5.7 & hba1c < 6.5 ~ "Prediabet",
+  hba1c >= 6.5 ~ "Diabet",
+  TRUE ~ "Məlum deyil")]
+
+klinik[, ldl_cat := case_when(
+  ldl < 100 ~ "Optimal",
+  ldl >= 100 & ldl < 130 ~ "Normal",
+  ldl >= 130 & ldl < 160 ~ "Sərhəd",
+  ldl >= 160 ~ "Yüksək",
+  TRUE ~ "Məlum deyil")]
+
+klinik[, hdl_cat := case_when(
+  cins == "Kişi" & hdl < 40 ~ "Aşağı",
+  cins == "Qadın" & hdl < 50 ~ "Aşağı",
+  hdl >= 0 ~ "Normal",
+  TRUE ~ "Məlum deyil")]
+
+klinik[, trigliserid_cat := case_when(
+  trigliserid < 150 ~ "Normal",
+  trigliserid >= 150 & trigliserid < 200 ~ "Sərhəd",
+  trigliserid >= 200 ~ "Yüksək",
+  TRUE ~ "Məlum deyil")]
+
+klinik[, bmi_cat := factor(bmi_cat, levels = c("Zəif", "Normal", "Artıq çəki", "Piylənmə", "Məlum deyil"))]
+klinik[, tezyiq_cat := factor(tezyiq_cat, levels = c("Normal", "Yüksəlmiş", "Hipertoniya 1", "Hipertoniya 2", "Məlum deyil"))]
+klinik[, diabet_cat := factor(diabet_cat, levels = c("Normal", "Prediabet", "Diabet", "Məlum deyil"))]
+klinik[, ldl_cat := factor(ldl_cat, levels = c("Optimal", "Normal", "Sərhəd", "Yüksək", "Məlum deyil"))]
+klinik[, hdl_cat := factor(hdl_cat, levels = c("Normal", "Aşağı", "Məlum deyil"))]
+klinik[, trigliserid_cat := factor(trigliserid_cat, levels = c("Normal", "Sərhəd", "Yüksək", "Məlum deyil"))]
+
+```
+
+Klinik analiz yalnız 18 yaş və yuxarı pasiyentlər üzrə aparılır, çünki BMI və təzyiq normaları uşaqlar üçün fərqlidir. Kateqoriyalar beynəlxalq tibbi meyarlara əsasən yaradıldı: BMI üçün ÜST, təzyiq üçün ACC/AHA (2017), HbA1c üçün ADA.
+Klinik analizdə yaş son ölçmə anına görə hesablanıb, ölmüş pasiyentlərdə isə ölüm yaşı götürdüm.
+
+# 1. Deskriptiv təhlil
+
+## 1.1 Demoqrafik profil
+
+### Yaş statistikası
+
+```{r yas_statistika, include=TRUE,message=FALSE,warning=FALSE}
+
+t_umumi = pat |> summarise(
+  qrup = "Bütün pasiyentlər",
+  say = n(),
+  orta = round(mean(yas), 1),
+  median = median(yas),
+  min = min(yas),
+  max = max(yas),
+  std = round(sd(yas), 1))
+
+t_status = pat |> group_by(qrup = ifelse(olu, "Ölmüş pasiyentlər (ölüm yaşı)", "Sağ pasiyentlər")) |> summarise(
+  say = n(),
+  orta = round(mean(yas), 1),
+  median = median(yas),
+  min = min(yas),
+  max = max(yas),
+  std = round(sd(yas), 1))
+
+t_cins = pat |> group_by(qrup = cins) |> summarise(
+  say = n(),
+  orta = round(mean(yas), 1),
+  median = median(yas),
+  min = min(yas),
+  max = max(yas),
+  std = round(sd(yas), 1))
+
+yas_stat = rbind(t_umumi, t_status, t_cins)
+
+kable(yas_stat, col.names = c("Qrup", "Say", "Orta", "Median", "Min", "Max", "Std. sapma")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Pasiyentlərin orta yaşı 43.1, median yaşı 45-dir. Orta median-dan bir qədər aşağıdır. Bu o deməkdir ki, gənc yaşlar ortanı bir az aşağı çəkir, amma ümumilikdə paylanma simmetrikə yaxındır. Standart sapma 23.3 ildir. Əhali yaşa görə çox müxtəlifdir, körpədən 100 yaşlıya qədər. Kişi və qadınların yaş göstəriciləri demək olar ki, eynidir, yəni datada cinslər yaşa görə balanslıdır.
+Ən diqqətçəkən fərq sağ və ölmüş pasiyentlər arasındadır. Ölmüş pasiyentlərin orta ölüm yaşı cəmi 57-dir. Bu, gözləniləndən xeyli erkəndir və ölüm səbəblərinə ayrıca baxmağı tələb edir.
+
+### Yaş qrupuna görə sağ və ölmüş pasiyentlər və ölüm payı(yaşa görə)
+
+```{r yas_status, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_olum_payi = pat[, .(pasiyent_sayi = .N, olmus_sayi = sum(olu)), by = yas_cat][order(yas_cat)]
+tab_olum_payi[, olum_payi := round(100 * olmus_sayi / pasiyent_sayi, 1)]
+
+ggplot(tab_olum_payi, aes(x = yas_cat, y = olum_payi, group = 1)) +
+  geom_line(colour = "gray", linewidth = 1) +
+  geom_point(colour = "darkred", size = 3) +
+  geom_text(aes(label = paste0(olum_payi, "%")), vjust = -1, size = 3.5) +
+  scale_x_discrete(labels = c("0-9", "10-19", "20-29", "30-39", "40-49",
+                              "50-59", "60-69", "70-79", "80-89", "90+")) +
+  expand_limits(y = c(0, 80)) +
+  labs(title = "Ölüm payı 30 yaşdan sonra kəskin artır",
+       x = "Yaş qrupu", y = "Ölüm payı (%)") +
+  theme_minimal()
+
+kable(tab_olum_payi, col.names = c("Yaş qrupu", "Pasiyent sayı", "Ölmüş", "Ölüm payı (%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Yaş artdıqca ölüm payı kəskin artır: 10=<20 yaş qrupunda 6.7%-dən 90+ qrupunda 74.3%-ə qədər. 80 yaşdan sonra ölmüş pasiyentlər sağlardan çoxdur. Ən böyük sıçrayış 30=<40 (13.6%) ilə 40=<50 (25.6%) arasındadır: ölüm payı təxminən iki dəfə artır. 40 yaş xroniki xəstəliklərin təsirinin güclənməyə başladığı həddir. Qeyd: ölmüş pasiyentlərin yaşı ölüm anındakı yaşdır, yəni bu cədvəl hər yaş qrupunda neçə nəfərin həmin yaşda dünyasını dəyişdiyini göstərir.
+Uşaqlıqda ölüm payı əvvəlcə azalır: 0=<10 qrupunda 9.0%-dən 10=<20 qrupunda 6.7%-ə. Bu, körpə ölümləri ilə bağlıdır, çünki həyatın ilk ilində ölüm riski sonrakı uşaqlıq illərindən yüksəkdir.
+
+### Sağ pasiyentlərin yaş və cinsə görə paylanması
+
+```{r yas_cins, include=TRUE,message=FALSE,warning=FALSE}
+
+# Her pasiyentin son muraciet tarixi
+son_muraciet = enc[, .(son_muraciet = max(DATE)), by = PATIENT]
+
+# Sag pasiyentler + son muraciet tarixi
+sag = left_join(pat[olu == FALSE, .(ID, BIRTHDATE, cins)], son_muraciet, by = c("ID" = "PATIENT"))
+setDT(sag)
+sag = sag[!is.na(son_muraciet)]   # 20 pasiyentin hec muracieti yoxdur
+
+# Son muraciet anindaki yas ve 10 illik yas qrupu
+sag[, son_muraciet_yasi := interval(BIRTHDATE, son_muraciet) %/% years(1)]
+sag[, yas_qrup := factor(pmin(son_muraciet_yasi %/% 10, 9), levels = 0:9,
+                         labels = c("0-9", "10-19", "20-29", "30-39", "40-49",
+                                    "50-59", "60-69", "70-79", "80-89", "90+"))]
+
+tab_yas_cins = sag[, .(pasiyent_sayi = .N), by = .(yas_qrup, cins)]
+
+ggplot(tab_yas_cins, aes(x = yas_qrup, y = pasiyent_sayi, fill = cins)) +
+  geom_col(position = "dodge") +
+  geom_text(aes(label = format(pasiyent_sayi, big.mark = " ")),
+            position = position_dodge(width = 0.9), angle = -90, hjust = 1.1, size = 3) +
+  scale_fill_manual(values = c("Kişi" = "blue", "Qadın" = "orange")) +
+  expand_limits(y = 9000) +
+  labs(title = "Sağ pasiyentlərdə qadınlar demək olar ki, bütün yaş qruplarında bir qədər çoxdur",
+       x = "Son müraciət anındakı yaş qrupu", y = "Pasiyent sayı", fill = "") +
+  theme_minimal()
+
+```
+
+**Şərh.** Qrafikdə yalnız sağ pasiyentlər (99 513 nəfər) göstərilir, yaş isə hər pasiyentin son müraciəti anındakı yaşdır. 20 sağ pasiyentin heç bir müraciəti olmadığı üçün qrafikə daxil edilməyib. Son müraciət anındakı orta yaş 37.9, median yaş 37-dir. Qadınlar (50 872) kişilərdən (48 641) bir qədər çoxdur və bu fərq demək olar ki, bütün yaş qruplarında müşahidə olunur. Ən böyük qrup 20–29 yaşdır (15 033 nəfər, 15.1%). 70 yaşdan sonra pasiyent sayı kəskin azalır: 80 yaşdan yuxarı cəmi 2 503 nəfər qalır, onların da çoxu qadındır. Bu, qadınların daha uzun yaşadığına işarədir.
+
+### Ölmüş pasiyentlərin ölüm yaşı və cinsə görə paylanması
+
+```{r olum_yas_cins, include=TRUE,message=FALSE,warning=FALSE}
+
+# Yalniz olmus pasiyentler: yas olum anindaki yasdir
+tab_olum_yas_cins = pat[olu == TRUE, .(pasiyent_sayi = .N), by = .(yas_cat, cins)]
+
+ggplot(tab_olum_yas_cins, aes(x = yas_cat, y = pasiyent_sayi, fill = cins)) +
+  geom_col(position = "dodge") +
+  geom_text(aes(label = format(pasiyent_sayi, big.mark = " ")),
+            position = position_dodge(width = 0.9), angle = -90, hjust = 1.1, size = 3) +
+  scale_x_discrete(labels = c("0-9", "10-19", "20-29", "30-39", "40-49",
+                              "50-59", "60-69", "70-79", "80-89", "90+")) +
+  scale_fill_manual(values = c("Kişi" = "blue", "Qadın" = "orange")) +
+  expand_limits(y = 4800) +
+  labs(title = "80 yaşa qədər kişilər daha çox ölür, 80-dən sonra qadınlar",
+       x = "Ölüm yaşı", y = "Ölmüş pasiyent sayı", fill = "") +
+  theme_minimal()
+
+```
+
+
+### Ailə vəziyyəti
+
+```{r aile, include=TRUE,message=FALSE,warning=FALSE}
+
+# "Melum deyil" qrupunun yas araligi: kimdir bu insanlar?
+tab_aile_yoxlama = pat[, .(say = .N, min_yas = min(yas), max_yas = max(yas)), by = aile_veziyyeti]
+tab_aile_yoxlama[, pay := round(100 * say / sum(say), 1)]
+
+kable(tab_aile_yoxlama[, .(aile_veziyyeti, say, pay, min_yas, max_yas)],
+      col.names = c("Ailə vəziyyəti", "Pasiyent sayı", "Pay (%)", "Min yaş", "Max yaş")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+# Yalniz ailə veziyyeti melum olanlar
+tab_aile = pat[aile_veziyyeti != "Məlum deyil", .(pasiyent_sayi = .N), by = aile_veziyyeti]
+tab_aile[, pay := round(100 * pasiyent_sayi / sum(pasiyent_sayi), 1)]
+
+ggplot(tab_aile, aes(x = aile_veziyyeti, y = pay)) +
+  geom_col(fill = "blue", width = 0.5) +
+  geom_text(aes(label = paste0(pay, "%")), vjust = -0.4, size = 4) +
+  labs(title = "Ailə vəziyyəti məlum olanların 80%-i evlidir", x = "", y = "Pay (%)") +
+  theme_minimal()
+
+```
+
+**Şərh.** Pasiyentlərin 28.4%-inin ailə vəziyyəti qeyd olunmayıb. Bu pasiyentlərin hamısı 0–27 yaş arasındadır: datada ailə vəziyyəti yalnız 27 yaşdan sonra qeyd olunur. Ona görə müqayisə yalnız ailə vəziyyəti məlum olan pasiyentlər arasında aparıldı. Onların 79.8%-i evli, 20.2%-i subaydır.
+
+### İrq
+
+```{r irq, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_irq = pat[, .(pasiyent_sayi = .N), by = irq]
+tab_irq[, pay := round(100 * pasiyent_sayi / sum(pasiyent_sayi), 1)]
+
+ggplot(tab_irq, aes(x = reorder(irq, pasiyent_sayi), y = pasiyent_sayi)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(pay, "%")), hjust = -0.1, size = 4) +
+  coord_flip() +
+  expand_limits(y = 115000) +
+  labs(title = "Pasiyentlərin 77%-i ağ irqdəndir", x = "", y = "Pasiyent sayı") +
+  theme_minimal()
+
+```
+
+## 1.2 Müraciətlər və səbəblər
+
+### Müraciət qrupları
+
+```{r muraciet_qrup_payi, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_qrup = enc[, .(muraciet_sayi = .N), by = muraciet_qrupu]
+tab_qrup[, pay := round(100 * muraciet_sayi / sum(muraciet_sayi), 1)]
+
+ggplot(tab_qrup, aes(x = reorder(muraciet_qrupu, pay), y = pay)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(pay, "%")), hjust = -0.1, size = 3.5) +
+  coord_flip() +
+  expand_limits(y = 80) +
+  labs(title = "Müraciətlərin 68%-i adi həkim qəbuludur", x = "", y = "Pay (%)") +
+  theme_minimal()
+
+```
+
+**Şərh.** Müraciətlərin böyük əksəriyyəti (67.9%) adi həkim qəbulları və konsultasiyalardır. İkinci yerdə prosedurlar gəlir (11.3%). Hamiləliyin planlı izlənməsi bütün müraciətlərin 6.0%-ni təşkil edir, təcili müraciətlər 4.4%, profilaktik müayinələr də 4.4%. Stasionar qəbul (xəstəxanaya yatış) cəmi 0.5%-dir: pasiyentlərin böyük əksəriyyəti ambulator şəraitdə müalicə alır.
+
+### Ən çox rast gəlinən 10 müraciət növü
+
+```{r top10_nov, include=TRUE,message=FALSE,warning=FALSE}
+
+# Her muraciet novu uzre say (kicik herfe cevrilmis adlarla)
+tab_top10_nov = enc[, .(muraciet_sayi = .N), by = tip][order(-muraciet_sayi)]
+
+# Pay butun muracietler uzre, sonra ilk 10 goturulur
+tab_top10_nov[, pay := round(100 * muraciet_sayi / sum(muraciet_sayi), 1)]
+top10_nov_payi = round(100 * sum(tab_top10_nov$muraciet_sayi[1:10]) / sum(tab_top10_nov$muraciet_sayi), 1)
+tab_top10_nov = tab_top10_nov[1:10]
+
+# Azerbaycan dilinde adlar
+tab_top10_nov[, nov_az := case_when(
+  tip == "outpatient encounter" ~ "Ambulator qəbul",
+  tip == "encounter for symptom" ~ "Simptomla müraciət",
+  tip == "outpatient procedure" ~ "Ambulator prosedur",
+  tip == "prenatal visit" ~ "Hamiləlik izləməsi",
+  tip == "encounter for 'check-up'" ~ "Profilaktik müayinə",
+  tip == "patient encounter procedure" ~ "Prosedur",
+  tip == "emergency room admission" ~ "Təcili yardım",
+  tip == "encounter for problem" ~ "Problemlə müraciət",
+  tip == "drug addiction therapy" ~ "Asılılıq terapiyası",
+  tip == "asthma follow-up" ~ "Astma üzrə təkrar baxış",
+  TRUE ~ tip)]
+
+ggplot(tab_top10_nov, aes(x = reorder(nov_az, muraciet_sayi), y = muraciet_sayi)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(format(muraciet_sayi, big.mark = " "), " (", pay, "%)")), hjust = -0.1, size = 3.5) +
+  coord_flip() +   scale_y_continuous(labels = function(x) format(x, big.mark = " ", scientific = FALSE)) +
+  expand_limits(y = 750000) +
+  labs(title = paste0("10 müraciət növü bütün müraciətlərin ", top10_nov_payi, "%-ini təşkil edir"),
+       x = "", y = "Müraciət sayı") +
+  theme_minimal()
+
+```
+
+### İllər üzrə müraciətlər
+
+```{r muraciet_il, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_il = enc[year(DATE) %between% c(ilk_tam_il, son_tam_il),
+             .(muraciet_sayi = .N, pasiyent_sayi = uniqueN(PATIENT)),
+             by = .(il = year(DATE))]
+tab_il[, pasiyent_basina := round(muraciet_sayi / pasiyent_sayi, 2)]
+
+ggplot(tab_il, aes(x = factor(il), y = muraciet_sayi)) +
+  geom_col(fill = "blue", width = 0.6) +
+  geom_text(aes(label = format(muraciet_sayi, big.mark = " ")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 200000) +
+  labs(title = "İllik müraciət sayı sabitdir: hər il təxminən 179 min", x = "İl", y = "Müraciət sayı") +
+  theme_minimal()
+
+kable(tab_il, col.names = c("İl", "Müraciət sayı", "Pasiyent sayı", "Pasiyent başına müraciət")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Datada 2010-cu il yalnız iyundan, 2017-ci il isə 24 maya qədər tam qeydə alınıb. Natamam illər müqayisəni təhrif etməsin deyə yalnız tam illər (2011–2016) göstərilir. 2011–2016-cı illərdə illik müraciət sayı demək olar ki, dəyişməyib: 178 098 ilə 179 991 arasında. Fərq 1%-dən azdır. Hər il təxminən 84 min fərqli pasiyent müraciət edib və hər pasiyent ildə orta hesabla 2.13 dəfə həkimə gəlib. Bu göstərici də altı il ərzində sabit qalıb.
+
+### Bir pasiyent ildə neçə dəfə həkimə gəlir
+
+```{r ilde_gelis, include=TRUE,message=FALSE,warning=FALSE}
+
+# Tam iller, olum qeydiyyati olmadan; pasiyentin dogum tarixi ve cinsi elave edilir
+gelis = left_join(enc[year(DATE) %between% c(ilk_tam_il, son_tam_il) & muraciet_qrupu != "Ölüm qeydiyyatı",
+                      .(PATIENT, DATE)],
+                  pat[, .(ID, BIRTHDATE, cins)],
+                  by = c("PATIENT" = "ID"))
+setDT(gelis)
+gelis = gelis[!is.na(BIRTHDATE)]
+
+gelis[, il := year(DATE)]
+gelis[, muraciet_yasi := interval(BIRTHDATE, DATE) %/% years(1)]
+
+gelis[, yas_qrupu := case_when(
+  muraciet_yasi < 10 ~ "0-9",
+  muraciet_yasi < 20 ~ "10-19",
+  muraciet_yasi < 30 ~ "20-29",
+  muraciet_yasi < 40 ~ "30-39",
+  muraciet_yasi < 50 ~ "40-49",
+  muraciet_yasi < 60 ~ "50-59",
+  muraciet_yasi < 70 ~ "60-69",
+  muraciet_yasi < 80 ~ "70-79",
+  TRUE ~ "80+")]
+
+# Her il, yas qrupu ve cins uzre: muraciet sayi ve ferqli pasiyent sayi
+tab_gelis = gelis[, .(muraciet_sayi = .N, pasiyent_sayi = uniqueN(PATIENT)), by = .(il, yas_qrupu, cins)]
+
+# 6 il uzre: bir pasiyente ilde orta muraciet
+tab_gelis = tab_gelis[, .(ilde_muraciet = round(sum(muraciet_sayi) / sum(pasiyent_sayi), 2)),
+                      by = .(yas_qrupu, cins)]
+
+ggplot(tab_gelis, aes(x = yas_qrupu, y = ilde_muraciet, colour = cins, group = cins)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_text(data = tab_gelis[cins == "Qadın"], aes(label = ilde_muraciet), vjust = -1, size = 3, colour = "black") +
+  geom_text(data = tab_gelis[cins == "Kişi"], aes(label = ilde_muraciet), vjust = 2, size = 3, colour = "black") +
+  scale_colour_manual(values = c("Kişi" = "blue", "Qadın" = "orange")) +
+  expand_limits(y = c(1, 3.2)) +
+  labs(title = "20–29 yaşlı qadınlar kişilərdən 2 dəfə çox həkimə gəlir",
+       subtitle = "Bir pasiyentin ildə orta müraciət sayı",
+       x = "Müraciət anındakı yaş", y = "İldə müraciət sayı", colour = "") + theme_minimal()
+```
+
+Hesablama tam illər 2011-2016 üzrə aparılıb, ölüm qeydiyyatları daxil edilməyib. Yaş müraciət anındakı yaşdır.
+
+### Müraciət səbəbləri
+
+```{r muraciet_sebeb, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_sebeb = enc[muraciet_sebebi != "Səbəb göstərilməyib", .(muraciet_sayi = .N), by = muraciet_sebebi]
+tab_sebeb[, pay := round(100 * muraciet_sayi / sum(muraciet_sayi), 1)]
+
+ggplot(tab_sebeb, aes(x = reorder(muraciet_sebebi, pay), y = pay)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(pay, "%")), hjust = -0.1, size = 3.5) +
+  coord_flip() +
+  expand_limits(y = 62) +
+  labs(title = "Səbəbi bilinən müraciətlərin yarısı tənəffüs yolu infeksiyalarıdır", x = "", y = "Pay (%)") +
+  theme_minimal()
+
+```
+
+**Şərh.** Müraciətlərin 71.8%-ində səbəb qeyd olunmayıb. Paylanma səbəbi qeyd olunmuş 355 906 müraciət üzrə hesablanıb. Səbəbi qeyd olunmuş müraciətlərin 53.4%-i tənəffüs yolu və LOR infeksiyalarıdır: sinusit, faringit, bronxit, qulaq iltihabı. İkinci yerdə hamiləlik gəlir (24.5%). Bu iki qrup birlikdə səbəbi bilinən müraciətlərin təxminən dörddə üçünü təşkil edir. Travmalar (6.2%) və astma/allergiya (6.1%) üçüncü və dördüncü yerdədir. Onkoloji xəstəliklər 2.8% ilə az görünür, amma sonrakı təhlil göstərəcək ki, ölüm səbəbləri arasında ilk yerdədirlər. Yəni müraciət sayına görə kiçik olan qrup təsirinə görə ən ağır qrupdur.
+
+
+### Ən çox rast gəlinən 10 müraciət səbəbi
+
+```{r top10_sebeb, include=TRUE,message=FALSE,warning=FALSE}
+
+# Her sebeb uzre say (orijinal adlarla)
+tab_top10 = enc[muraciet_sebebi != "Səbəb göstərilməyib", .(muraciet_sayi = .N), by = REASONDESCRIPTION][order(-muraciet_sayi)]
+
+# Pay butun sebebler uzre hesablanir, sonra ilk 10 goturulur
+tab_top10[, pay := round(100 * muraciet_sayi / sum(muraciet_sayi), 1)]
+top10_payi = round(100 * sum(tab_top10$muraciet_sayi[1:10]) / sum(tab_top10$muraciet_sayi), 1)
+tab_top10 = tab_top10[1:10]
+
+# Azerbaycan dilinde adlar
+tab_top10[, sebeb_az := case_when(
+  REASONDESCRIPTION == "Normal pregnancy" ~ "Normal hamiləlik",
+  REASONDESCRIPTION == "Viral sinusitis (disorder)" ~ "Virus mənşəli sinusit",
+  REASONDESCRIPTION == "Acute viral pharyngitis (disorder)" ~ "Kəskin virus faringiti",
+  REASONDESCRIPTION == "Acute bronchitis (disorder)" ~ "Kəskin bronxit",
+  REASONDESCRIPTION == "Asthma" ~ "Astma",
+  REASONDESCRIPTION == "Child attention deficit disorder" ~ "Uşaqlarda diqqət çatışmazlığı",
+  REASONDESCRIPTION == "Otitis media" ~ "Orta qulaq iltihabı",
+  REASONDESCRIPTION == "Sinusitis (disorder)" ~ "Sinusit",
+  REASONDESCRIPTION == "Streptococcal sore throat (disorder)" ~ "Streptokok boğaz iltihabı",
+  REASONDESCRIPTION == "Childhood asthma" ~ "Uşaq astması",
+  TRUE ~ REASONDESCRIPTION)]
+
+ggplot(tab_top10, aes(x = reorder(sebeb_az, muraciet_sayi), y = muraciet_sayi)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(format(muraciet_sayi, big.mark = " "), " (", pay, "%)")), hjust = -0.1, size = 3.5) +
+  coord_flip() +
+  expand_limits(y = 110000) +
+  labs(title = paste0("80 səbəbdən 10-u müraciətlərin ", top10_payi, "%-ini təşkil edir"),
+       x = "", y = "Müraciət sayı") +
+  theme_minimal()
+
+```
+
+### Yaşa görə müraciət səbəbləri
+
+```{r heyat_yolu, include=TRUE,message=FALSE,warning=FALSE}
+
+# Muracietlere pasiyentin dogum tarixini elave edirik
+hy = left_join(enc[muraciet_sebebi != "Səbəb göstərilməyib", .(PATIENT, DATE, muraciet_sebebi)],
+               pat[, .(ID, BIRTHDATE)],
+               by = c("PATIENT" = "ID"))
+setDT(hy)
+
+# patients cedvelinde olmayan pasiyentlerin muracietleri (dogum tarixi yoxdur)
+hy = hy[!is.na(BIRTHDATE)]
+
+# Muraciet anindaki yas
+hy[, muraciet_yasi := interval(BIRTHDATE, DATE) %/% years(1)]
+
+hy = hy |> mutate(yas_qrupu = case_when(
+  muraciet_yasi >= 0 & muraciet_yasi < 10 ~ "0-9",
+  muraciet_yasi >= 10 & muraciet_yasi < 20 ~ "10-19",
+  muraciet_yasi >= 20 & muraciet_yasi < 30 ~ "20-29",
+  muraciet_yasi >= 30 & muraciet_yasi < 40 ~ "30-39",
+  muraciet_yasi >= 40 & muraciet_yasi < 50 ~ "40-49",
+  muraciet_yasi >= 50 & muraciet_yasi < 60 ~ "50-59",
+  muraciet_yasi >= 60 & muraciet_yasi < 70 ~ "60-69",
+  muraciet_yasi >= 70 & muraciet_yasi < 80 ~ "70-79",
+  muraciet_yasi >= 80 & muraciet_yasi < 90 ~ "80-89",
+  muraciet_yasi >= 90 ~ "90+",
+  TRUE ~ "Xeta var"))
+setDT(hy)
+
+# Her yas qrupu ve sebeb uzre say ve pay
+tab_hy = hy[, .(say = .N), by = .(yas_qrupu, muraciet_sebebi)]
+tab_hy[, pay := round(100 * say / sum(say), 1), by = yas_qrupu]
+
+# Her yas qrupunda ilk 3 sebeb
+tab_hy = tab_hy[order(yas_qrupu, -say)]
+tab_hy[, sira := 1:.N, by = yas_qrupu]
+tab_hy = tab_hy[sira <= 3]
+
+# Cedvel formasina salmaq: setirlerde yas, sutunlarda 1-ci, 2-ci, 3-cu yer
+tab_hy[, deyer := paste0(muraciet_sebebi, " (", pay, "%)")]
+tab_hy_genis = dcast(tab_hy, yas_qrupu ~ sira, value.var = "deyer")
+
+kable(tab_hy_genis, col.names = c("Yaş", "1-ci yer", "2-ci yer", "3-cü yer")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+Hər yaş qrupunda ən çox rast gəlinən 3 səbəb qrupu. Yaş müraciət anındakı yaşdır.
+
+### Həyat yolu: həkimə gəlmə səbəbi yaşla dəyişir
+
+```{r heyat_yolu_qrafik, include=TRUE,message=FALSE,warning=FALSE, fig.width=11, fig.height=6}
+
+# Her yas qrupu ve sebeb uzre pay (hy cedveli heyat_yolu chunk-inda yaradilib)
+tab_hy_xett = hy[, .(say = .N), by = .(yas_qrupu, muraciet_sebebi)]
+tab_hy_xett[, pay := round(100 * say / sum(say), 1), by = yas_qrupu]
+
+# Yalniz 6 esas sebeb
+tab_hy_xett = tab_hy_xett[muraciet_sebebi %in% c("Tənəffüs yolu və LOR infeksiyaları", "Hamiləlik",
+                                                 "Astma və allergiya", "Psixi və nevroloji pozuntular",
+                                                 "Travmalar", "Onkoloji xəstəliklər")]
+
+ggplot(tab_hy_xett, aes(x = yas_qrupu, y = pay, colour = muraciet_sebebi, group = muraciet_sebebi)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  geom_text(aes(label = pay), vjust = -0.8, size = 2.5, colour = "black") +
+  facet_wrap(~ muraciet_sebebi, ncol = 3, scales = "free_y") +
+  scale_colour_manual(values = c("Tənəffüs yolu və LOR infeksiyaları" = "steelblue",
+                                 "Hamiləlik" = "deeppink",
+                                 "Astma və allergiya" = "seagreen",
+                                 "Psixi və nevroloji pozuntular" = "purple",
+                                 "Travmalar" = "darkorange",
+                                 "Onkoloji xəstəliklər" = "darkred"), guide = "none") +
+  labs(title = "Həkimə gəlmə səbəbi yaşla dəyişir: gənclikdə hamiləlik, ortayaşda xərçəng, qocalıqda travma və Alzheimer",
+       subtitle = "Səbəbi bilinən müraciətlər içində payı (%), müraciət anındakı yaşa görə",
+       x = "", y = "Pay (%)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, size = 7))
+
+```
+
+**Şərh.** Hər yaşın öz xarakterik problemi var. Uşaqlıqda müraciətlərin 76%-i tənəffüs yolu infeksiyalarıdır, astma da ən çox bu yaşda rast gəlinir (10.9%). 10–19 yaşda diqqət çatışmazlığı sayəsində psixi və nevroloji pozuntular 16%-ə çatır. 20–29 yaşda hamiləlik müraciətlərin 59.4%-ini təşkil edir. Bu yaşda tənəffüs infeksiyalarının payının 31%-ə düşməsi də bununla bağlıdır. Onkoloji xəstəliklər yalnız 40–79 yaşda görünür və 50–59 yaşda zirvəyə çatır (11.1%). Travmalar yaşla artır: 80–89 yaşda 14.4%. Psixi pozuntular 80 yaşdan sonra yenidən artır, bu dəfə Alzheimer hesabına (15.1%). Payların cəmi hər yaş qrupunda 100% deyil, çünki qrafikdə 10 səbəb qrupundan 6-sı göstərilib.
+
+## 1.3 Klinik göstəricilər (18+ yaş)
+
+### Göstəricilərin statistikası
+
+```{r klinik_statistika, include=TRUE,message=FALSE,warning=FALSE}
+
+klinik_uzun = melt(klinik[, .(ID, bmi, sbp, dbp, hba1c, qlukoza, xolesterin, ldl, hdl, trigliserid)],
+                   id.vars = "ID", variable.name = "gosterici", value.name = "deyer", na.rm = TRUE)
+
+tab_klinik = klinik_uzun[, .(say = .N,
+                             orta = round(mean(deyer), 1),
+                             median = round(median(deyer), 1),
+                             min = round(min(deyer), 1),
+                             max = round(max(deyer), 1),
+                             std = round(sd(deyer), 1)), by = gosterici]
+
+kable(tab_klinik, col.names = c("Göstərici", "Say", "Orta", "Median", "Min", "Max", "Stdev")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+### Risk kateqoriyaları
+
+```{r klinik_kateqoriya, include=TRUE,message=FALSE,warning=FALSE}
+
+# BMI
+tab_bmi = klinik[, .(say = .N), by = bmi_cat]
+tab_bmi[, pay := round(100 * say / sum(say), 1)]
+
+ggplot(tab_bmi, aes(x = bmi_cat, y = pay)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(say, " (", pay, "%)")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 70) +
+  labs(title = "Yetkinlərin 62%-i piylənmə həddindədir", x = "", y = "Pay (%)") +
+  theme_minimal()
+
+# Tezyiq
+tab_tezyiq = klinik[, .(say = .N), by = tezyiq_cat]
+tab_tezyiq[, pay := round(100 * say / sum(say), 1)]
+
+ggplot(tab_tezyiq, aes(x = tezyiq_cat, y = pay)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(say, " (", pay, "%)")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 50) +
+  labs(title = "Yetkinlərin 74%-ində təzyiq hipertoniya həddindədir", x = "", y = "Pay (%)") +
+  theme_minimal()
+
+# Diabet (yalniz HbA1c olculenler)
+tab_diabet = klinik[diabet_cat != "Məlum deyil", .(say = .N), by = diabet_cat]
+tab_diabet[, pay := round(100 * say / sum(say), 1)]
+
+ggplot(tab_diabet, aes(x = diabet_cat, y = pay)) +
+  geom_col(fill = "blue") +
+  geom_text(aes(label = paste0(say, " (", pay, "%)")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 95) +
+  labs(title = "HbA1c ölçülənlərin 83%-i prediabet zonasındadır", x = "", y = "Pay (%)") +
+  theme_minimal()
+
+# LDL (yalniz lipid olculenler)
+tab_ldl = klinik[ldl_cat != "Məlum deyil", .(say = .N), by = ldl_cat]
+tab_ldl[, pay := round(100 * say / sum(say), 1)]
+
+ggplot(tab_ldl, aes(x = ldl_cat, y = pay)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = paste0(say, " (", pay, "%)")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 90) +
+  labs(title = "Yetkinlərin 78%-ində 'pis' xolesterin (LDL) optimal səviyyədədir",
+       x = "", y = "Pay (%)") +
+  theme_minimal()
+
+# HDL
+tab_hdl = klinik[hdl_cat != "Məlum deyil", .(say = .N), by = hdl_cat]
+tab_hdl[, pay := round(100 * say / sum(say), 1)]
+
+ggplot(tab_hdl, aes(x = hdl_cat, y = pay)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = paste0(say, " (", pay, "%)")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 105) +
+  labs(title = "'Yaxşı' xolesterin (HDL) yalnız 4%-də aşağıdır",
+       x = "", y = "Pay (%)") +
+  theme_minimal()
+
+# Trigliserid
+tab_tg = klinik[trigliserid_cat != "Məlum deyil", .(say = .N), by = trigliserid_cat]
+tab_tg[, pay := round(100 * say / sum(say), 1)]
+
+ggplot(tab_tg, aes(x = trigliserid_cat, y = pay)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = paste0(say, " (", pay, "%)")), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 100) +
+  labs(title = "Trigliseridlər 92%-də normaldır",
+       x = "", y = "Pay (%)") +
+  theme_minimal()
+
+```
+
+### Xəstəliklərin yaşa görə payı
+
+```{r xestelik_yas, include=TRUE,message=FALSE,warning=FALSE}
+
+# Her yas qrupunda 3 xesteliyin payi
+tab_xestelik = klinik[, .(
+  Piylənmə = round(100 * mean(bmi_cat == "Piylənmə"), 1),
+  Hipertoniya = round(100 * mean(tezyiq_cat %in% c("Hipertoniya 1", "Hipertoniya 2")), 1),
+  Diabet = round(100 * sum(diabet_cat == "Diabet") / sum(diabet_cat != "Məlum deyil"), 1)),
+  by = yas_cat]
+
+# Uzun formaya ceviririk: her setir bir yas qrupu ve bir xestelik
+tab_xestelik = melt(tab_xestelik, id.vars = "yas_cat", variable.name = "xestelik", value.name = "pay")
+
+ggplot(tab_xestelik, aes(x = yas_cat, y = pay, colour = xestelik, group = xestelik)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_text(data = tab_xestelik[xestelik != "Diabet"], aes(label = paste0(pay, "%")),
+            vjust = -1, size = 3, colour = "black") +
+  geom_text(data = tab_xestelik[xestelik == "Diabet"], aes(label = paste0(pay, "%")),
+            vjust = 2, size = 3, colour = "black") +
+  scale_x_discrete(labels = c("18-29", "30-39", "40-49", "50-59", "60-69", "70-79", "80-89", "90+")) +
+  scale_colour_manual(values = c("Piylənmə" = "darkorange", "Hipertoniya" = "darkred", "Diabet" = "blue")) +
+  expand_limits(y = c(-5, 105)) +
+  labs(title = "Piylənmə 50–59 yaşda zirvəyə çatır, hipertoniya isə yaşdan asılı deyil",
+       subtitle = "Yetkinlərdə 3 əsas xəstəliyin yaşa görə payı",
+       x = "Yaş (son ölçmə anında)", y = "Pasiyentlərin payı (%)", colour = "") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+```
+
+**Şərh.**  Bu üç göstərici birlikdə göstərir ki:
+1. **40–69 yaş əsas risk qrupudur:** bu yaşlarda pasiyentlərin 90%-dən çoxu piylənmə, dörddə üçü isə hipertoniya həddindədir. Profilaktik proqramlar ilk növbədə bu qrupa yönəldilməlidir.
+2. **Hipertoniya yalnız yaşlıların problemi deyil:** 18–29 yaşda da pasiyentlərin 73%-i hipertoniya həddindədir. Təzyiq yoxlaması bütün yaşlarda aparılmalıdır.
+3. **Piylənmə diabet riskini artırır:** piylənməsi olanlarda diabet 2 dəfə çoxdur (12.2% və 6.3%). Çəkiyə nəzarət diabetin qarşısını almağın yollarından biridir.
+
+## 1.4 Ölüm halları
+
+### Ölüm səbəbləri
+
+```{r olum_sebebi, include=TRUE,message=FALSE,warning=FALSE}
+
+olum_sebebi = obs_all[UNITS == "", .(PATIENT, sebeb = DESCRIPTION)]
+olum_sebebi = left_join(olum_sebebi, pat[, .(ID, yas)], by = c("PATIENT" = "ID"))
+setDT(olum_sebebi)
+
+olum_sebebi[, sebeb_az := case_when(
+  sebeb %like% "Non-small cell" ~ "Ağciyər xərçəngi (qeyri-kiçik hüceyrəli)",
+  sebeb %like% "Small cell" ~ "Ağciyər xərçəngi (kiçik hüceyrəli)",
+  sebeb %like% "Myocardial" ~ "Miokard infarktı",
+  sebeb %like% "Chronic obstructive" ~ "Xroniki obstruktiv bronxit",
+  sebeb %like% "emphysema" ~ "Ağciyər emfizeması",
+  sebeb %like% "Stroke" ~ "İnsult",
+  sebeb %like% "Cardiac Arrest" ~ "Ürək dayanması",
+  sebeb %like% "Pneumonia" ~ "Pnevmoniya",
+  sebeb %like% "Familial" ~ "Erkən başlayan ailəvi Alzheimer",
+  sebeb %like% "Alzheimer" ~ "Alzheimer xəstəliyi",
+  sebeb %like% "overdose" ~ "Narkotik doza aşımı",
+  sebeb %like% "renal" ~ "Böyrək çatışmazlığının son mərhələsi",
+  TRUE ~ "Xeta var")]
+
+tab_olum = olum_sebebi[, .(olum_sayi = .N, median_yas = median(yas, na.rm = TRUE)), by = sebeb_az][order(-olum_sayi)]
+tab_olum[, pay := round(100 * olum_sayi / sum(olum_sayi), 1)]
+
+ggplot(tab_olum, aes(x = reorder(sebeb_az, olum_sayi), y = olum_sayi)) +
+  geom_col(fill = "darkgray") +
+  geom_text(aes(label = paste0(olum_sayi, " (", pay, "%)")), hjust = -0.1, size = 3.5) +
+  coord_flip() +
+  expand_limits(y = 4200) +
+  labs(title = "Məlum ölüm səbəblərinin 60%-i ağciyər xəstəlikləridir",
+       subtitle = "Yalnız səbəbi yazılmış 13 995 ölüm (bütün ölümlərin 42%-i)",
+       x = "", y = "Ölüm sayı") +
+  theme_minimal()
+
+kable(tab_olum[, .(sebeb_az, olum_sayi, pay, median_yas)],
+      col.names = c("Ölüm səbəbi", "Say", "Pay (%)", "Median ölüm yaşı")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Ölüm səbəbi 13 995 qeyddə var. Bunlardan 32-si patients cədvəlində olmayan pasiyentlərə aiddir: onların səbəbi saya daxil edilib, yaşı isə məlum olmadığı üçün median yaşın hesablanmasında iştirak etmir. patients cədvəlindəki 33 074 ölmüş pasiyentdən ölüm səbəbi 13 959-u (42.2%) üçün qeyd olunub.
+
+### İllər üzrə ölüm sayı
+
+```{r olum_il, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_olum_il = pat[olu == TRUE & year(DEATHDATE) %between% c(ilk_tam_il, son_tam_il), .(olum_sayi = .N), by = .(il = year(DEATHDATE))][order(il)]
+
+ggplot(tab_olum_il, aes(x = factor(il), y = olum_sayi)) +
+  geom_col(fill = "darkgray", width = 0.6) +
+  geom_text(aes(label = olum_sayi), vjust = -0.4, size = 3.5) +
+  expand_limits(y = 1400) +
+  labs(title = "Ölüm sayı hər il artır: 2011–2016-da +15%", x = "İl", y = "Ölüm sayı") +
+  theme_minimal()
+
+```
+
+**Şərh.** 2011-ci ildə 1 090, 2016-cı ildə 1 252 pasiyent dünyasını dəyişib. 6 ildə ölüm sayı 14.9% artıb. Müraciət sayı eyni dövrdə sabit qalıb (bax: 1.2). Bu artım əhalinin yaşlanması ilə bağlı ola bilər: pasiyentlər hər il bir yaş böyüyür və yaş artdıqca ölüm riski kəskin artır (bax: 1.1).
+
+
+### 2011–2016: müraciət və ölüm sayının dəyişməsi
+
+```{r il_deyisme, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_deyisme = rbind(
+  tab_il[order(il), .(il, gosterici = "Müraciətlər",
+                      deyisme = round(100 * muraciet_sayi / first(muraciet_sayi) - 100, 1))],
+  tab_olum_il[order(il), .(il, gosterici = "Ölümlər",
+                           deyisme = round(100 * olum_sayi / first(olum_sayi) - 100, 1))])
+
+ggplot(tab_deyisme, aes(x = il, y = deyisme, colour = gosterici)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "gray") +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  geom_text(aes(label = paste0(deyisme, "%")), vjust = -0.8, size = 3,show.legend = FALSE) +
+  scale_colour_manual(values = c("Müraciətlər" = "blue", "Ölümlər" = "darkred")) +
+  labs(title = "2011–2016: müraciətlər dəyişməyib, ölümlər 15% artıb",
+       x = "İl", y = "2011-dən bəri dəyişmə (%)", colour = "") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+```
+
+## 1.5 Uşaqlar (2–17 yaş)
+
+Uşaqlarda BMI-nin normal səviyyəsi yaşa görə dəyişir, ona görə böyüklərin kateqoriyaları (məs. 30+ = piylənmə) onlara tətbiq edilmir. Aşağıda BMI-nin ölçmə anındakı yaşa görə median dəyəri göstərilir.
+
+```{r usaq_bmi, include=TRUE,message=FALSE,warning=FALSE}
+
+usaq_bmi = left_join(obs[parametr == "bmi", .(PATIENT, DATE, deyer)],
+                     pat[, .(ID, BIRTHDATE)],
+                     by = c("PATIENT" = "ID"))
+setDT(usaq_bmi)
+usaq_bmi = usaq_bmi[!is.na(BIRTHDATE)]
+
+usaq_bmi[, olcu_yasi := interval(BIRTHDATE, DATE) %/% years(1)]
+usaq_bmi = usaq_bmi[olcu_yasi >= 1 & olcu_yasi <= 17]
+
+tab_usaq = usaq_bmi[, .(median_bmi = median(deyer), olcu_sayi = .N), by = olcu_yasi][order(olcu_yasi)]
+
+ggplot(tab_usaq[olcu_yasi >= 2], aes(x = olcu_yasi, y = median_bmi)) +
+  geom_line(colour = "darkblue", linewidth = 1) +
+  geom_point(colour = "darkblue", size = 2) +
+  geom_text(aes(label = median_bmi), vjust = -0.8, size = 3) +
+  geom_hline(yintercept = 18.5, linetype = "dashed", colour = "red") +
+  expand_limits(y = c(14, 23)) + 
+  labs(title = "Uşaqlarda BMI əvvəl azalır, 6 yaşdan sonra artır",
+       subtitle = "Qırmızı xətt: böyüklər üçün 'zəif' həddi (18.5)",
+       x = "Yaş", y = "Median BMI") +
+  theme_minimal()
+
+kable(tab_usaq, col.names = c("Yaş", "Median BMI", "Ölçmə sayı")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Uşaqlarda BMI sabit deyil. 2 yaşdan 5–6 yaşa qədər azalır (16.4 - 15.5), sonra yeniyetməlik dövründə davamlı artır (17 yaşda 21.2). Bu, uşaqların normal böyümə prosesidir. Qırmızı xətt böyüklər üçün "zəif" həddidir (18.5). 2–11 yaş arası bütün yaşlarda median BMI bu xəttdən aşağıdır. Uşaqların BMI ölçmələrinin 61.3%-i 18.5-dən aşağıdır. Böyüklərin meyarını tətbiq etsəydik, uşaqların çoxu səhvən "zəif" kateqoriyasına düşərdi. Bu qrafik klinik kateqoriyaların niyə yalnız yetkinlərə tətbiq olunduğunu göstərir. Datada 2 yaşdan kiçik uşaqlar üçün BMI ölçülmür (0 yaşda heç bir, 1 yaşda cəmi 1 ölçmə var), çünki bu yaşda körpələrin inkişafı BMI ilə qiymətləndirilmir. Ona görə qrafik 2 yaşdan başlayır.
+
+# 2. Anomaliyalar
+
+## 2.1 Data keyfiyyəti kartı
+
+```{r keyfiyyet_karti, include=TRUE,message=FALSE,warning=FALSE}
+
+# Ad-soyadda reqem olan pasiyentler
+ad_reqem = patients[str_detect(FIRST, "[0-9]") | str_detect(LAST, "[0-9]"), .N]
+
+# Bir nece ferqli pasiyente verilmis eyni SSN nomreleri
+ssn_say = patients[, .(pasiyent_sayi = .N), by = SSN]
+ssn_tekrar_nomre = ssn_say[pasiyent_sayi > 1, .N]
+ssn_tekrar_pasiyent = ssn_say[pasiyent_sayi > 1, sum(pasiyent_sayi)]
+
+# patients cedvelinde olmayan pasiyentler ve onlarin muracietleri
+qeydiyyatsiz_pasiyent = uniqueN(encounters[!(PATIENT %in% patients$ID), PATIENT])
+qeydiyyatsiz_muraciet = encounters[!(PATIENT %in% patients$ID), .N]
+
+# Olum tarixinden sonra qeyde alinmis muracietler
+olum_tarixi = pat[olu == TRUE, .(ID, DEATHDATE)]
+olumden_sonra = inner_join(enc[, .(PATIENT, DATE, DESCRIPTION)], olum_tarixi, by = c("PATIENT" = "ID"))
+setDT(olumden_sonra)
+olumden_sonra = olumden_sonra[DATE > DEATHDATE]
+
+# Yalniz herf olcusune gore ferqlenen muraciet novleri
+herf_ferqi = uniqueN(enc$DESCRIPTION) - uniqueN(enc$tip)
+
+# Bir nece ferqli adla yazilmis xestelikler
+ad_ferqli = enc[sebeb %like% "sinusitis|asthma|concussion|lung" | (sebeb %like% "malignant" & sebeb %like% "colon"), uniqueN(sebeb)]
+
+# Musahide dovrunden kenarda qalan muracietler
+evvelki_muraciet = enc[DATE < ilk_tam_ay, .N]
+natamam_ay = enc[DATE > son_tam_gun, .N]
+
+# Son muraciet tarixinden sonra doganlar
+sonra_doganlar = patients[BIRTHDATE > max(encounters$DATE), .N]
+
+# Aile veziyyeti bos olanlar
+aile_bos = pat[aile_veziyyeti == "Məlum deyil", .N]
+
+# Hec bir olcusu olmayan yetkinler
+olcusuz_yetkin = catismazliq[gosterici == "sbp", bos_say]
+
+keyfiyyet = data.table(
+  problem = c("Ad və soyadda rəqəm var",
+              "Tam təkrar olunan ölçmələr (dublikat)",
+              "Eyni SSN nömrəsi bir neçə fərqli pasiyentdə",
+              "HbA1c 0 və ya mənfi (fiziki olaraq mümkün deyil)",
+              "HbA1c 4%-dən aşağı (qeyri-adi, amma mümkün)",
+              "HDL 0 (fiziki olaraq mümkün deyil)",
+              "Yalnız hərf ölçüsünə görə fərqlənən müraciət növü",
+              "Eyni xəstəlik bir neçə fərqli adla yazılıb (ad sayı)",
+              "Qeydiyyatda olmayan pasiyentlərin müraciətləri",
+              "Ölüm tarixindən sonra qeydə alınmış müraciətlər",
+              "Son müraciət tarixindən sonra doğulanlar",
+              "2010-06-dan əvvəlki müraciətlər (seyrək tarixçə)",
+              "2017-05 natamam ay (data 24 mayda bitir)",
+              "Ailə vəziyyəti boş olan pasiyentlər",
+              "Heç bir klinik ölçməsi olmayan yetkinlər"),
+  say = c(ad_reqem,
+          dublikat_obs,
+          ssn_tekrar_pasiyent,
+          nrow(anomaliya_hba1c),
+          nrow(asagi_hba1c),
+          nrow(anomaliya_hdl),
+          herf_ferqi,
+          ad_ferqli,
+          qeydiyyatsiz_muraciet,
+          nrow(olumden_sonra),
+          sonra_doganlar,
+          evvelki_muraciet,
+          natamam_ay,
+          aile_bos,
+          olcusuz_yetkin),
+  qerar = c("Ad-soyad sütunları analizdən çıxarıldı",
+            "Təkrarlar silindi, hər ölçmədən bir nüsxə saxlanıldı",
+            "SSN analizdən çıxarıldı, pasiyentlər unikal ID ilə tanınır",
+            "Analizdən çıxarıldı",
+            "Saxlanıldı, ayrıca qeyd edildi",
+            "Analizdən çıxarıldı",
+            "Kiçik hərfə çevrilərək birləşdirildi",
+            "Qeyd edildi, top 10-da orijinal adlar saxlanıldı",
+            "Yaş tələb edən analizlərdə istifadə olunmadı",
+            "Qeyd edildi, silinmədi",
+            "Yaşı 0 kimi hesablandı",
+            "Zaman analizlərində istifadə olunmadı",
+            "Zaman analizlərində istifadə olunmadı",
+            "'Məlum deyil' kateqoriyası yaradıldı",
+            "Klinik analizə daxil edilmədi")
+)
+
+kable(keyfiyyet, col.names = c("Problem", "Say", "Qərar")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+**Şərh.** Datada 15 növ keyfiyyət problemi aşkarlandı. Onların bir qismi sintetik datanın xüsusiyyətidir: bütün pasiyentlərin (132 607) ad və soyadında rəqəm var (məs. "Geovany567"), ailə vəziyyəti isə yalnız 27 yaşdan sonra qeyd olunub (37 598 boş xananın hamısı 0–27 yaşlılara aiddir). Digərləri tipik sistem xətalarıdır: HbA1c analizlərinin hamısı bazaya iki dəfə yazılıb (158 166 təkrar), 74 HbA1c dəyəri isə 0 və ya mənfidir.
+Ən ciddi problem cədvəllər arasındakı əlaqənin qırılmasıdır: 260 pasiyentin 2 620 müraciəti var, amma bu pasiyentlər patients cədvəlində qeydiyyatda yoxdur. Ölüm tarixindən sonra qeydə alınmış 115 müraciətin 110-u ölüm qeydiyyatıdır. Bu sənədlərin ölümdən sonra tərtib olunması məntiqlidir, amma median 332 gün gecikmə ilə. Qalan 5 müraciət isə adi həkim qəbuludur və ölmüş pasiyentə aid ola bilməz.
+Eyni SSN nömrəsi 9 653 halda 2–4 fərqli adama verilib (cəmi 19 833 pasiyent). Bu adamların yaşı, cinsi və adı fərqlidir, yəni eyni şəxsin təkrar qeydiyyatı deyil. Real sistemdə hər SSN unikal olmalıdır. Analizdə pasiyentlər unikal ID ilə tanındığı üçün bu problem nəticələrə təsir etmir. HbA1c-də olduğu kimi, HDL-də də fiziki olaraq mümkün olmayan 0 dəyərləri aşkarlandı və analizdən çıxarıldı.
+
+## 2.2 Datanın tarixçəsi
+
+```{r musahide_dovru, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_dovr = enc[, .(muraciet_sayi = .N,
+                   olum_qeydiyyati = sum(muraciet_qrupu == "Ölüm qeydiyyatı")),
+               by = .(dovr = ifelse(DATE < baslangic, "Müşahidə dövründən əvvəl", "Müşahidə dövrü"))]
+
+kable(tab_dovr, col.names = c("Dövr", "Müraciət sayı", "Onlardan ölüm qeydiyyatı")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+# Baslangic tarixinden 30 gun evvel ve 30 gun sonra
+tab_gunluk = enc[DATE >= baslangic - 30 & DATE <= baslangic + 30, .(muraciet_sayi = .N), by = DATE]
+
+ggplot(tab_gunluk, aes(x = DATE, y = muraciet_sayi)) + geom_line(colour = "blue") +
+  geom_vline(xintercept = baslangic, linetype = "dashed", colour = "red") +
+  labs(title = "Müraciətlərin qeydə alınması bir gündə başlayır",
+       subtitle = "Qırmızı xətt: ölüm qeydiyyatı olmayan ilk müraciətin tarixi",
+       x = "Tarix", y = "Gündəlik müraciət sayı") + theme_minimal()
+
+```
+
+**Şərh.** 24 may 2010-dan əvvəl datada 11 068 müraciət var və onların hamısı ölüm qeydiyyatıdır. Bu, keçmişdə ölmüş pasiyentlərin sənədləridir, bu dövrdə adi həkim qəbulu qeydə alınmayıb. Müraciətlərin tam qeydiyyatı 24.05.2010-da başlayır və 24.05.2017-də bitir, yəni data düz 7 illik müşahidə dövrünü əhatə edir. Ona görə zaman üzrə analizlər yalnız bu dövrün tam ayları (2010-06 – 2017-04) üzrə aparıldı.
+
+
+### Ölüm qeydlərinin tarixçəsi
+
+```{r olum_butun_iller, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_olum_butun = pat[olu == TRUE & year(DEATHDATE) < year(bitis), .(olum_sayi = .N), by = .(il = year(DEATHDATE))][order(il)]
+
+ggplot(tab_olum_butun, aes(x = il, y = olum_sayi)) +
+  geom_line(colour = "gray", linewidth = 1) +
+  geom_vline(xintercept = year(baslangic), linetype = "dashed", colour = "red") +
+  labs(title = "Erkən illərdə ölüm qeydləri azdır: datanın tarixçəsi tam deyil",
+       subtitle = "Qırmızı xətt: müşahidə dövrünün başlanğıcı", x = "İl", y = "Ölüm sayı") +
+  theme_minimal()
+
+olum_evvel = pat[olu == TRUE & DEATHDATE < baslangic, .N]
+
+```
+
+**Şərh.** Datada ilk ölüm qeydi 1907-ci ilə aiddir. Erkən illərdə ölüm sayı çox azdır və illər keçdikcə artır. Bu artım real ölüm dinamikasını göstərmir: datadakı pasiyentlərin çoxu erkən illərdə hələ yaşamırdı, ona görə həmin illər üzrə qeydlər azdır. Müşahidə dövründən əvvəl 24973 ölüm var. Ona görə ölüm trendi yalnız müşahidə dövrünün tam illəri üzrə təhlil edildi.
+
+## 2.3 Klinik göstəricilərdə anomaliyalar
+
+### Outlier-lər (IQR metodu)
+
+```{r iqr_outlier, include=TRUE,message=FALSE,warning=FALSE}
+
+tab_iqr = klinik_uzun[, .(say = .N,
+                          q1 = round(quantile(deyer, 0.25), 1),
+                          q3 = round(quantile(deyer, 0.75), 1),
+                          alt_hedd = round(quantile(deyer, 0.25) - 1.5 * IQR(deyer), 1),
+                          ust_hedd = round(quantile(deyer, 0.75) + 1.5 * IQR(deyer), 1),
+                          min = round(min(deyer), 1),
+                          max = round(max(deyer), 1)), by = gosterici]
+
+tab_iqr_say = klinik_uzun[, .(alt_outlier = sum(deyer < quantile(deyer, 0.25) - 1.5 * IQR(deyer)),
+                              ust_outlier = sum(deyer > quantile(deyer, 0.75) + 1.5 * IQR(deyer))), by = gosterici]
+
+tab_iqr = left_join(tab_iqr, tab_iqr_say, by = "gosterici")
+setDT(tab_iqr)
+
+tab_iqr[, outlier_faizi := round(100 * (alt_outlier + ust_outlier) / say, 1)]
+
+kable(tab_iqr, col.names = c("Göstərici", "Say","Q1", "Q3", "Alt hədd", "Üst hədd", "Min", "Max",
+                             "Alt outlier (sayı)", "Üst outlier (sayı)", "Outlier %")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+**Şərh.** IQR metodu statistik kənarlaşmaları tapır, amma hər kənarlaşma xəta deyil. HbA1c-də dəyərlərin 15%-i outlier çıxır, çünki dəyərlərin çoxu çox dar aralıqda (5.9–6.3%) toplanıb. 7–8% kimi dəyərlər isə diabetli pasiyentlər üçün tibbi baxımdan normaldır. BMI, qlükoza və xolesterində outlier-lər əsasən yuxarı tərəfdədir. Bunlar ağır piylənmə, yüksək şəkər və yüksək xolesterini olan real risk qruplarıdır. Ona görə heç bir outlier analizdən çıxarılmadı: onları silmək ən riskli pasiyentləri itirmək demək olardı. Təzyiqdə isə outlier ümumiyyətlə yoxdur. Yuxarı təzyiq dəqiq 100–200, aşağı təzyiq 70–120 mmHg aralığındadır. Real əhalidə təzyiq bu hədlərdən kənara çıxa bilər, ona görə outlier-in olmaması özü anomaliyadır.
+HbA1c: outlier hər iki tərəfdə var. 2 836-sı yuxarıda (diabet, 6.9%-dən yuxarı), 1 995-i aşağıda (5.3%-dən aşağı). Aşağıdakılar hazırlıqda gördüyümüz 4%-dən aşağı qeyri-adi dəyərlərlə əlaqəlidir.
+
+### Təzyiqdə süni sərhəd
+
+```{r tezyiq_serhed, include=TRUE,message=FALSE,warning=FALSE}
+
+min_sbp = min(klinik$sbp)
+min_dbp = min(klinik$dbp)
+
+tab_serhed = data.table(
+  gosterici = c("Yuxarı təzyiq (sbp)", "Aşağı təzyiq (dbp)"),
+  minimum = c(min_sbp, min_dbp),
+  minimumda = c(sum(klinik$sbp == min_sbp), sum(klinik$dbp == min_dbp)),
+  minimum_1 = c(sum(klinik$sbp == min_sbp + 1), sum(klinik$dbp == min_dbp + 1)),
+  minimum_2 = c(sum(klinik$sbp == min_sbp + 2), sum(klinik$dbp == min_dbp + 2)),
+  minimum_3 = c(sum(klinik$sbp == min_sbp + 3), sum(klinik$dbp == min_dbp + 3)))
+
+kable(tab_serhed, col.names = c("Göstərici", "Minimum dəyər", "Minimumda",
+                                "Minimum + 1", "Minimum + 2", "Minimum + 3")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Yuxarı təzyiq heç vaxt 100-dən, aşağı təzyiq isə 70 mmHg-dən aşağı düşmür. Üstəlik, minimum dəyərdə və ondan bir neçə vahid yuxarıda pasiyent sayı demək olar ki, eynidir. Təbii paylanmada sərhədə yaxınlaşdıqca pasiyent sayı tədricən azalmalı idi. Burada isə say sabit qalır və minimumdan aşağıda birdən sıfıra düşür. Bu, data generatorunun təzyiq üçün süni alt sərhəd qoyduğunu göstərir. Real əhalidə 100 mmHg-dən aşağı yuxarı təzyiq (hipotoniya) olan insanlar da var. Ona görə bu datada aşağı təzyiq problemini təhlil etmək mümkün deyil.
+
+### Yuxarı təzyiq heç vaxt 100-dən aşağı düşmür
+
+```{r tezyiq_sinir, include=TRUE,message=FALSE,warning=FALSE}
+
+say_sbp = klinik[sbp >= 95 & sbp <= 106, .(pasiyent_sayi = .N), by = sbp]
+tab_sinir = left_join(data.table(sbp = 95:106), say_sbp, by = "sbp")
+setDT(tab_sinir)
+tab_sinir[is.na(pasiyent_sayi), pasiyent_sayi := 0]
+
+ggplot(tab_sinir, aes(x = factor(sbp), y = pasiyent_sayi)) +
+  geom_col(fill = "darkred") +
+  geom_text(aes(label = pasiyent_sayi), vjust = -0.5, size = 3.5) +
+  labs(title = "Yuxarı təzyiq heç vaxt 100-dən aşağı düşmür",
+       x = "Yuxarı təzyiq (mmHg)", y = "Pasiyent sayı") +
+  theme_minimal()
+
+```
+
+### Uşaqlarda təzyiq
+
+```{r usaq_tezyiq, include=TRUE,message=FALSE,warning=FALSE}
+
+usaq_tezyiq = left_join(obs[parametr %in% c("sbp", "dbp"), .(PATIENT, DATE, parametr, deyer)],pat[, .(ID, BIRTHDATE)],
+by = c("PATIENT" = "ID"))
+
+setDT(usaq_tezyiq)
+usaq_tezyiq = usaq_tezyiq[!is.na(BIRTHDATE)]
+
+usaq_tezyiq[, olcu_yasi := interval(BIRTHDATE, DATE) %/% years(1)]
+usaq_tezyiq = usaq_tezyiq[olcu_yasi <= 17]
+
+tab_usaq_tezyiq = usaq_tezyiq[, .(median_deyer = median(deyer)),
+                              by = .(olcu_yasi, tezyiq = ifelse(parametr == "sbp", "Yuxarı təzyiq", "Aşağı təzyiq"))][order(olcu_yasi)]
+
+ggplot(tab_usaq_tezyiq, aes(x = olcu_yasi, y = median_deyer, colour = tezyiq)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  expand_limits(y = c(60, 140)) +
+  labs(title = "Uşaqlarda təzyiq yaşdan asılı olmayaraq eynidir: ~120/80",
+       subtitle = "Real həyatda körpələrdə təzyiq aşağı olur və yaşla artır",
+       x = "Yaş", y = "Median təzyiq (mmHg)", colour = "") + theme_minimal()
+
+```
+
+**Şərh.** Datada uşaqların təzyiqi yenidoğulmuşlar da daxil olmaqla ölçülüb. Bütün yaşlarda, 0-dan 17-yə qədər, median yuxarı təzyiq 119–120, aşağı təzyiq isə 79–80 mmHg-dir, yəni praktiki olaraq dəyişmir. Realda körpələrdə təzyiq böyüklərdən xeyli aşağı olur və uşaq böyüdükcə artır. Bu sintetik datanın uşaqlar üçün təzyiqi real olmayan şəkildə yaratdığını göstərir. Uşaqların BMI-si yaşla real həyatdakı kimi dəyişir, təzyiq isə dəyişmir.
+
+
+### Böyüklərdə təzyiq
+
+```{r boyuk_tezyiq, include=TRUE,message=FALSE,warning=FALSE}
+
+boyuk_tezyiq = left_join(obs[parametr == "sbp", .(PATIENT, DATE, deyer)], pat[, .(ID, BIRTHDATE)],
+                         by = c("PATIENT" = "ID"))
+setDT(boyuk_tezyiq)
+boyuk_tezyiq = boyuk_tezyiq[!is.na(BIRTHDATE)]
+
+boyuk_tezyiq[, olcu_yasi := interval(BIRTHDATE, DATE) %/% years(1)]
+boyuk_tezyiq = boyuk_tezyiq[olcu_yasi >= 18 & olcu_yasi <= 90]
+
+tab_boyuk_tezyiq = boyuk_tezyiq[, .(median_deyer = median(deyer)), by = olcu_yasi]
+
+ggplot(tab_boyuk_tezyiq, aes(x = olcu_yasi, y = median_deyer)) +
+  geom_point(colour = "steelblue", size = 2.5) +
+  geom_smooth(method = "lm", se = FALSE, colour = "darkred") +
+  expand_limits(y = c(100, 140)) +
+  labs(title = "Böyüklərdə təzyiq yaşla demək olar ki, artmır",
+       subtitle = "Hər nöqtə bir yaş, qırmızı xətt: regressiya xətti",
+       x = "Ölçmə anındakı yaş", y = "Median yuxarı təzyiq (mmHg)") +
+  theme_minimal()
+
+```
+
+**Şərh.** Böyüklərdə hər yaş üçün median yuxarı təzyiq hesablandı və üzərindən regressiya xətti çəkildi. 18 yaşdan 90 yaşa qədər median təzyiq 126–130 mmHg arasında qalır, regressiya xətti demək olar ki, düzdür: 72 ildə ümumi artım cəmi 0.4 mmHg-dir. Real həyatda təzyiq yaşla açıq-aşkar artır. Bu, uşaqlarda olduğu kimi, böyüklərdə də təzyiqin sintetik datada yaşdan asılı olmayaraq yaradıldığını göstərir.
+
+## 2.4 Fevral effekti
+
+```{r fevral, include=TRUE,message=FALSE,warning=FALSE}
+
+ayliq = enc[DATE >= ilk_tam_ay & DATE <= son_tam_gun, .(muraciet_sayi = .N), by = .(ay = floor_date(DATE, "month"))][order(ay)]
+
+ayliq[, gun_sayi := days_in_month(ay)]
+ayliq[, gunluk_orta := muraciet_sayi / gun_sayi]
+
+ayliq[, z_ayliq := (muraciet_sayi - mean(muraciet_sayi)) / sd(muraciet_sayi)]
+ayliq[, z_gunluk := (gunluk_orta - mean(gunluk_orta)) / sd(gunluk_orta)]
+
+ayliq[, sapma_ayliq := 100 * (muraciet_sayi / mean(muraciet_sayi) - 1)]
+ayliq[, sapma_gunluk := 100 * (gunluk_orta / mean(gunluk_orta) - 1)]
+
+# Qrafik 0: butun aylar, orta xett ve anomal aylar
+ggplot(ayliq, aes(x = ay, y = muraciet_sayi)) +
+  geom_line(colour = "steelblue") +
+  geom_hline(yintercept = mean(ayliq$muraciet_sayi), linetype = "dashed", colour = "gray") +
+  geom_point(data = ayliq[z_ayliq < -2], colour = "darkred", size = 3) +
+  geom_text(data = ayliq[z_ayliq < -2], aes(label = format(ay, "%Y-%m")),
+            vjust = 2, size = 2.8, colour = "darkred") +
+  expand_limits(y = 0) +
+  labs(title = "Müraciət axını 7 il sabitdir, yalnız fevrallarda enir",
+       subtitle = paste0("Kəsik xətt: orta (", format(round(mean(ayliq$muraciet_sayi)), big.mark = " "),
+                         " müraciət); qırmızı nöqtələr: z < −2 olan aylar"),
+       x = "", y = "Aylıq müraciət sayı") +
+  theme_minimal()
+# Ayliq saya gore anomal aylar
+kable(ayliq[abs(z_ayliq) > 2, .(ay = format(ay, "%Y-%m"), muraciet_sayi, gun_sayi,
+                                z_ayliq = round(z_ayliq, 2),
+                                sapma_ayliq = round(sapma_ayliq, 1),
+                                sapma_gunluk = round(sapma_gunluk, 1))],
+      col.names = c("Ay", "Müraciət sayı", "Gün sayı", "z (aylıq)", "Sapma, aylıq (%)", "Sapma, gündəlik (%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+# Her teqvim ayi uzre orta: butun yanvarlarin ortasi, butun fevrallarin ortasi ve s.
+ay_orta = ayliq[, .(orta_ayliq = round(mean(muraciet_sayi)),
+                    orta_gunluk = round(mean(gunluk_orta))), by = .(ay_no = month(ay))][order(ay_no)]
+
+ay_orta[, ay_adi := factor(ay_no, labels = c("Yan", "Fev", "Mar", "Apr", "May", "İyn",
+                                             "İyl", "Avq", "Sen", "Okt", "Noy", "Dek"))]
+
+# Qrafik 1: ayliq orta muraciet sayi
+ggplot(ay_orta, aes(x = ay_adi, y = orta_ayliq, fill = ay_no == 2)) +
+  geom_col() +
+  geom_text(aes(label = orta_ayliq), vjust = -0.4, size = 3) +
+  scale_fill_manual(values = c("FALSE" = "blue", "TRUE" = "darkred"), guide = "none") +
+  expand_limits(y = 17000) +
+  labs(title = "Aylıq saya görə fevral ən aşağıdır",
+       x = "", y = "Aylıq orta müraciət sayı") +
+  theme_minimal()
+
+# Qrafik 2: gundelik orta muraciet sayi
+ggplot(ay_orta, aes(x = ay_adi, y = orta_gunluk, fill = ay_no == 2)) +
+  geom_col() +
+  geom_text(aes(label = orta_gunluk), vjust = -0.4, size = 3) +
+  scale_fill_manual(values = c("FALSE" = "blue", "TRUE" = "darkred"), guide = "none") +
+  expand_limits(y = 560) +
+  labs(title = "Gündəlik ortaya görə fevral digər aylarla eynidir",
+       x = "", y = "Gündə orta müraciət sayı") +
+  theme_minimal()
+
+```
+
+**Şərh.** Aylıq müraciət sayında z-score ilə anomaliya axtardıqda 6 ay anomal çıxır (z < −2) və onların hamısı fevraldır. Təqvim aylarının ortasına baxdıqda səbəb aydın görünür: müraciət sayı ayın gün sayına görə üç pilləyə bölünür. 31 günlük aylarda orta hesabla 15 035–15 359, 30 günlük aylarda 14 583–14 784, fevralda isə 13 774 müraciət olur. Nəticə: fevral "anomaliyası" real hadisə deyil, təqvim effektidir.
+
+### Tənəffüs yolu infeksiyalarında mövsümilik görünmür
+
+```{r movsumilik, include=TRUE,message=FALSE,warning=FALSE}
+
+# Tenefus yolu infeksiyalari: her ay uzre say (yalniz tam aylar)
+tenef_ayliq = enc[DATE >= ilk_tam_ay & DATE <= son_tam_gun & muraciet_sebebi == "Tənəffüs yolu və LOR infeksiyaları",
+                  .(infeksiya_sayi = .N), by = .(ay = floor_date(DATE, "month"))]
+tenef_ayliq[, gun_sayi := days_in_month(ay)]
+
+# Her teqvim ayi uzre gunde orta: butun yanvarlar, butun fevrallar ve s.
+tenef_orta = tenef_ayliq[, .(gunluk_orta = round(sum(infeksiya_sayi) / sum(gun_sayi), 1)),
+                         by = .(ay_no = month(ay))][order(ay_no)]
+
+tenef_orta[, ay_adi := factor(ay_no, labels = c("Yan", "Fev", "Mar", "Apr", "May", "İyn",
+                                                "İyl", "Avq", "Sen", "Okt", "Noy", "Dek"))]
+tenef_orta[, qis := ifelse(ay_no %in% c(12, 1, 2), "Qış ayları", "Digər aylar")]
+
+ggplot(tenef_orta, aes(x = ay_adi, y = gunluk_orta, fill = qis)) +
+  geom_col() +
+  geom_text(aes(label = gunluk_orta), vjust = -0.4, size = 3) +
+  scale_fill_manual(values = c("Qış ayları" = "lightblue", "Digər aylar" = "steelblue")) +
+  expand_limits(y = 90) +
+  labs(title = "Tənəffüs infeksiyalarında qış zirvəsi yoxdur",
+       subtitle = "Real həyatda bu infeksiyalar qışda kəskin artır",
+       x = "", y = "Gündə orta infeksiya müraciəti", fill = "") +
+  theme_minimal() +
+  theme(legend.position = "top")
+
+```
+
+**Şərh.** Gündəlik ortaya keçdikdə aylar arasında demək olar ki, heç bir fərq qalmır: gündə 485–495 müraciət. Real xəstəxanalarda isə müraciətlər mövsümə görə dəyişir: qışda qrip və soyuqdəymə hesabına artır, yayda və bayramlarda azalır. Bu datada hətta tənəffüs yolu infeksiyalarında da qış zirvəsi yoxdur: ən çox Mart ayında qeydə alınır. Bu, sintetik datanın mövsümiliyi modelləşdirmədiyini göstərir.
+
+# 3. Proqnoz və Fərziyyələr
+
+## 3.1 Fərziyyələr
+
+Deskriptiv təhlildə müşahidə olunan fərqlərin təsadüfi olub-olmadığını yoxlamaq üçün 5 fərziyyə statistik testlərlə yoxlanıldı. Bütün testlərdə əhəmiyyətlilik səviyyəsi 0.05 götürülür: p-dəyəri 0.05-dən kiçikdirsə, fərq təsadüfi deyil.
+
+
+### Fərziyyə 1: Qadınlar kişilərdən daha uzun yaşayır
+
+```{r f1, include=TRUE,message=FALSE,warning=FALSE}
+
+olmusler = pat[olu == TRUE]
+
+f1 = t.test(yas ~ cins, data = olmusler)
+f1
+
+tab_f1 = olmusler[, .(olen_sayi = .N, orta_olum_yasi = round(mean(yas), 1)), by = cins]
+
+ggplot(tab_f1, aes(x = cins, y = orta_olum_yasi)) +
+  geom_col(fill = "blue", width = 0.5) +
+  geom_text(aes(label = orta_olum_yasi), vjust = -0.4, size = 4) +
+  expand_limits(y = 70) +
+  labs(title = "Qadınlar kişilərdən orta hesabla 2 il çox yaşayır", x = "", y = "Orta ölüm yaşı") +
+  theme_minimal()
+
+```
+**Nəticə:** Təsdiqləndi. Qadınların orta ölüm yaşı 58.1, kişilərinki 56.1-dır. (t-test, p < 0.001).
+
+
+### Fərziyyə 2: Piylənməsi olanlarda ölüm daha çoxdur
+
+```{r f3, include=TRUE,message=FALSE,warning=FALSE}
+
+klinik[, piylenme := ifelse(bmi_cat == "Piylənmə", "Piylənmə var", "Piylənmə yoxdur")]
+
+f3 = chisq.test(table(klinik$piylenme, klinik$olu))
+f3
+
+tab_f3 = klinik[, .(pasiyent_sayi = .N, olen_sayi = sum(olu)), by = piylenme]
+tab_f3[, olum_payi := round(100 * olen_sayi / pasiyent_sayi, 1)]
+
+ggplot(tab_f3, aes(x = piylenme, y = olum_payi)) +
+  geom_col(fill = "darkgray", width = 0.5) +
+  geom_text(aes(label = paste0(olum_payi, "%")), vjust = -0.4, size = 4) +
+  expand_limits(y = 12) +
+  labs(title = "Piylənməsi olanlarda ölüm payı daha çox deyil", x = "", y = "Ölüm payı (%)") +
+  theme_minimal()
+
+```
+
+**Nəticə:** Təsdiqlənmədi. Piylənməsi olan pasiyentlərin 8.5%-i, olmayanların isə 9.1%-i ölüb. Fərq statistik cəhətdən əhəmiyyətlidir (chi-square, p = 0.004), amma əks istiqamətdədir: piylənməsi olanlarda ölüm bir qədər azdır. Üstəlik, piylənməsi olan pasiyentlər orta hesabla daha yaşlıdır. Daha yaşlı qrupda ölüm daha çox olmalı idi.
+
+
+### Fərziyyə 3: Kişilərdə ürək-damar səbəbli ölüm qadınlardan daha çoxdur
+
+```{r f4, include=TRUE,message=FALSE,warning=FALSE}
+
+f4_data = left_join(olum_sebebi, pat[, .(ID, cins)], by = c("PATIENT" = "ID"))
+setDT(f4_data)
+f4_data = f4_data[!is.na(cins)]
+
+f4_data[, urek_damar := ifelse(sebeb_az %in% c("Miokard infarktı", "Ürək dayanması", "İnsult"), "Ürək-damar", "Digər")]
+
+f4 = chisq.test(table(f4_data$cins, f4_data$urek_damar))
+f4
+
+tab_f4 = f4_data[, .(olum_sayi = .N, urek_damar_sayi = sum(urek_damar == "Ürək-damar")), by = cins]
+tab_f4[, urek_damar_payi := round(100 * urek_damar_sayi / olum_sayi, 1)]
+
+ggplot(tab_f4, aes(x = cins, y = urek_damar_payi)) +
+  geom_col(fill = "firebrick", width = 0.5) +
+  geom_text(aes(label = paste0(urek_damar_payi, "%")), vjust = -0.4, size = 4) +
+  expand_limits(y = 50) +
+  labs(title = "Kişilərdə ürək-damar səbəbli ölüm payı 2 dəfə yüksəkdir",
+       x = "", y = "Ürək-damar səbəbli ölümlərin payı (%)") +
+  theme_minimal()
+
+# Ferq hansi xestelikden gelir?
+tab_f4_sebeb = dcast(f4_data[urek_damar == "Ürək-damar"], sebeb_az ~ cins, fun.aggregate = length, value.var = "PATIENT")
+
+kable(tab_f4_sebeb, col.names = c("Ölüm səbəbi", "Kişi", "Qadın")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Nəticə:** Ürək-damar səbəbləri: miokard infarktı, ürək dayanması və insult. Analiz ölüm səbəbi məlum olan pasiyentlər üzrə aparılır. Təsdiqləndi. Kişilərdə ölümlərin 42.7%-i, qadınlarda isə 21.1%-i ürək-damar səbəblidir. Fərq statistik cəhətdən əhəmiyyətlidir (chi-square, p < 0.001). Fərq əsasən ürək xəstəliklərindən gəlir: miokard infarktından ölən kişilər qadınlardan 5 dəfə çoxdur, insultda isə kişi və qadınların sayı bərabərdir.
+
+
+### Fərziyyə 4: Təzyiqi yüksək olanlarda diabet daha çox rast gəlinir
+
+```{r f5, include=TRUE,message=FALSE,warning=FALSE}
+
+f5_data = klinik[diabet_cat != "Məlum deyil"]
+f5_data[, diabet := ifelse(diabet_cat == "Diabet", "Diabet var", "Diabet yoxdur")]
+
+f5 = chisq.test(table(droplevels(f5_data$tezyiq_cat), f5_data$diabet))
+f5
+
+tab_f5 = f5_data[, .(pasiyent_sayi = .N, diabet_sayi = sum(diabet == "Diabet var")), by = tezyiq_cat][order(tezyiq_cat)]
+tab_f5[, diabet_payi := round(100 * diabet_sayi / pasiyent_sayi, 1)]
+
+ggplot(tab_f5, aes(x = tezyiq_cat, y = diabet_payi, fill = tezyiq_cat == "Hipertoniya 2")) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = paste0(diabet_payi, "%")), vjust = -0.4, size = 4) +
+  scale_fill_manual(values = c("FALSE" = "steelblue", "TRUE" = "firebrick"), guide = "none") +
+  expand_limits(y = 22) +
+  labs(title = "Diabet yalnız ağır hipertoniyada kəskin artır",
+       x = "Təzyiq kateqoriyası", y = "Diabetli pasiyentlərin payı (%)") +
+  theme_minimal()
+
+```
+
+**Nəticə:** Analiz HbA1c-si ölçülmüş pasiyentlər üzrə aparılır. Qismən təsdiqləndi. Təzyiq kateqoriyası ilə diabet arasında statistik əhəmiyyətli əlaqə var (chi-square, p < 0.001), amma əlaqə yalnız ağır hipertoniyada görünür. Hipertoniya 2-ci mərhələdə pasiyentlərin 18.1%-i diabetlidir, normal təzyiqlilərdə isə 7.3%. Bu, təxminən 2.5 dəfə çoxdur. Yüngül hipertoniyada (1-ci mərhələ) isə diabet payı normal təzyiqlilərdən yüksək deyil (6.5%).
+
+### Fərziyyə 5: Ölüm yaşı ölüm səbəbinə görə fərqlənir
+
+```{r ferziyye5, include=TRUE,message=FALSE,warning=FALSE}
+
+anova_olum = aov(yas ~ sebeb_az, data = olum_sebebi)
+summary(anova_olum)
+
+```
+
+**Nəticə:** Təsdiqləndi. ANOVA t-testin 3 və daha çox qrup üçün olan variantıdır. 12 ölüm səbəbi üzrə ölüm yaşları müqayisə edildi: p < 0.001, yəni fərq təsadüfi deyil. İnfarktdan ölənlərin median yaşı 51, Alzheimer-dən ölənlərin isə 83-dür.
+
+## 3.2 Proqnoz
+
+### Proqnoz 1: Aylıq müraciət sayı
+
+#### Modelin yoxlanması
+
+```{r proqnoz_yoxlama, include=TRUE,message=FALSE,warning=FALSE}
+
+# 2.4-de yaratdigimiz ayliq cedvelden
+proq = ayliq[, .(ay, muraciet_sayi, gun_sayi, gunluk_orta)]
+proq[, t := 1:.N]
+proq[, ay_no := factor(month(ay))]
+
+# Son 12 ay yoxlama ucun, qalanlari oyrenme ucun
+oyrenme_p = proq[1:(.N - 12)]
+yoxlama_p = proq[(.N - 11):.N]
+
+model_yoxlama = lm(muraciet_sayi ~ t + ay_no, data = oyrenme_p)
+
+# Proqnoz: birbasa ayliq say
+yoxlama_p[, proqnoz := round(predict(object = model_yoxlama, newdata = yoxlama_p))]
+yoxlama_p[, xeta_faizi := round(100 * (proqnoz - muraciet_sayi) / muraciet_sayi, 1)]
+
+# Orta xeta (isaresiz)
+orta_xeta = round(mean(abs(yoxlama_p$xeta_faizi)), 2)
+
+ggplot(yoxlama_p, aes(x = ay)) +
+  geom_line(aes(y = muraciet_sayi, colour = "Faktiki"), linewidth = 1) +
+  geom_line(aes(y = proqnoz, colour = "Proqnoz"), linewidth = 1, linetype = "dashed") +
+  scale_colour_manual(values = c("Faktiki" = "blue", "Proqnoz" = "darkorange")) +
+  expand_limits(y = 0) +
+  labs(title = paste0("Model son 12 ayı orta hesabla ", orta_xeta, "% xəta ilə proqnozlaşdırdı"),
+       x = "Ay", y = "Aylıq müraciət sayı", colour = "") +
+  theme_minimal()
+
+kable(yoxlama_p[, .(ay = format(ay, "%Y-%m"), muraciet_sayi, proqnoz, xeta_faizi)],
+      col.names = c("Ay", "Faktiki", "Proqnoz", "Xəta (%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Nəticə.** Model son 12 ayı, onları görmədən, orta hesabla 0.63% xəta ilə proqnozlaşdırdı. Ən böyük xəta 1.4%-dir. Proqnoz xətti faktiki xəttlə demək olar ki, üst-üstə düşür, fevral ayının aşağı düşməsini də düzgün proqnozlaşdırıb.
+
+#### Model sadə təxminlərlə müqayisədə
+
+```{r proqnoz_muqayise_texmin, include=TRUE,message=FALSE,warning=FALSE}
+
+# Sade texmin 1: oyrenme aylarinin ortasi
+yoxlama_p[, sade1 := mean(oyrenme_p$muraciet_sayi)]
+
+# Sade texmin 2: kecen ilin eyni ayi (12 ay evvel)
+yoxlama_p[, sade2 := proq$muraciet_sayi[t - 12]]
+
+# Sade texmin 3: oyrenme aylarinin gundelik ortasi x ayin gun sayi
+yoxlama_p[, sade3 := mean(oyrenme_p$gunluk_orta) * gun_sayi]
+
+muqayise = data.table(
+  usul = c("Sadə 1: keçmiş ayların ortası",
+           "Sadə 2: keçən ilin eyni ayı",
+           "Sadə 3: gündəlik orta × gün sayı",
+           "Bizim model: trend + təqvim ayı"),
+  orta_xeta = c(round(mean(abs(100 * (yoxlama_p$sade1 - yoxlama_p$muraciet_sayi) / yoxlama_p$muraciet_sayi)), 2),
+                round(mean(abs(100 * (yoxlama_p$sade2 - yoxlama_p$muraciet_sayi) / yoxlama_p$muraciet_sayi)), 2),
+                round(mean(abs(100 * (yoxlama_p$sade3 - yoxlama_p$muraciet_sayi) / yoxlama_p$muraciet_sayi)), 2),
+                orta_xeta))
+
+kable(muqayise, col.names = c("Üsul", "Orta xəta (%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+#### 2017-ci ilin qalan ayları
+
+```{r proqnoz_gelecek, include=TRUE,message=FALSE,warning=FALSE}
+
+# Model butun aylarla
+model_tam = lm(muraciet_sayi ~ t + ay_no, data = proq)
+summary(model_tam)
+
+# Gelecek aylar: son natamam aydan ilin sonuna qeder
+gelecek = data.table(ay = seq(floor_date(bitis, "month"), by = "month", length.out = 13 - month(bitis)))
+gelecek[, gun_sayi := days_in_month(ay)]
+gelecek[, t := max(proq$t) + 1:.N]
+gelecek[, ay_no := factor(month(ay), levels = levels(proq$ay_no))]
+
+# Proqnoz ve 95% araligi
+pr = predict(object = model_tam, newdata = gelecek, interval = "prediction")
+gelecek[, proqnoz := round(pr[, "fit"])]
+gelecek[, alt_hedd := round(pr[, "lwr"])]
+gelecek[, ust_hedd := round(pr[, "upr"])]
+
+# Qrafik: son 24 ay faktiki + gelecek proqnoz
+qrafik_p = rbind(proq[t > max(t) - 24, .(ay, say = muraciet_sayi, tip = "Faktiki")],
+                 gelecek[, .(ay, say = proqnoz, tip = "Proqnoz")])
+
+ggplot(qrafik_p, aes(x = ay, y = say, colour = tip)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 1.5) +
+  scale_colour_manual(values = c("Faktiki" = "blue", "Proqnoz" = "orange")) +
+  expand_limits(y = 0) +
+  labs(title = "2017-ci ilin qalan aylarında müraciət sayının dəyişməyəcəyi gözlənilir",
+       x = "Ay", y = "Aylıq müraciət sayı", colour = "") +
+  theme_minimal()
+
+kable(gelecek[, .(ay = format(ay, "%Y-%m"), proqnoz, alt_hedd, ust_hedd)],
+      col.names = c("Ay", "Proqnoz", "Alt hədd (95%)", "Üst hədd (95%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+#### Real yoxlama və 2017-ci ilin cəmi
+
+```{r proqnoz_yekun, include=TRUE,message=FALSE,warning=FALSE}
+
+# May yoxlamasi: datada mayin ilk gunleri var
+may_gun = as.numeric(bitis - son_tam_gun)
+may_faktiki = enc[DATE > son_tam_gun, .N]
+# Mayin aylıq proqnozunu gune bolub datadaki gun sayina vururuq
+may_proqnoz = round(pr[1, "fit"] / days_in_month(gelecek$ay[1]) * may_gun)
+may_xeta = round(100 * (may_proqnoz - may_faktiki) / may_faktiki, 2)
+
+# 2017-ci ilin cemi: faktiki ilk aylar + proqnozlasdirilan qalan aylar
+il_faktiki = enc[year(DATE) == year(bitis) & DATE <= son_tam_gun, .N]
+evvelki_il = enc[year(DATE) == son_tam_il, .N]
+il_cemi = il_faktiki + sum(gelecek$proqnoz)
+il_deyisme = round(100 * (il_cemi - evvelki_il) / evvelki_il, 1)
+
+tab_il_cemi = data.table(
+  gosterici = c(paste0(son_tam_il, ", faktiki"),
+                paste0(year(bitis), ", ilk ", month(son_tam_gun), " ay, faktiki"),
+                paste0(year(bitis), ", qalan ", nrow(gelecek), " ay, proqnoz"),
+                paste0(year(bitis), ", cəmi")),
+  muraciet_sayi = c(evvelki_il, il_faktiki, sum(gelecek$proqnoz), il_cemi))
+
+kable(tab_il_cemi, col.names = c("Göstərici", "Müraciət sayı")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+Model 99.4% dəqiqdir, amma bunun səbəbi datanın sintetik və çox sabit olmasıdır. Real xəstəxanada epidemiyalar və mövsümi dəyişikliklər olur, ona görə orada xəta daha böyük olardı.
+
+### Proqnoz 2: Ürək-damar ölüm riski
+
+Ürək-damar səbəbli ölüm riskinin yaş, cins və təzyiqdən necə asılı olduğu yoxlanıldı. Ürək-damar səbəbləri: miokard infarktı, ürək dayanması və insult.
+
+#### Risk xəritəsi
+
+```{r risk_xeritesi, include=TRUE,message=FALSE,warning=FALSE}
+
+# Urek-damar sebebinden olen pasiyentler
+urek_damar_olenler = olum_sebebi[sebeb_az %in% c("Miokard infarktı", "Ürək dayanması", "İnsult"), PATIENT]
+
+klinik[, urek_damar_olum := ID %in% urek_damar_olenler]
+
+# Uc yas qrupu
+klinik[, yas_qrupu := case_when(
+  yas < 45 ~ "18-44",
+  yas >= 45 & yas < 70 ~ "45-69",
+  yas >= 70 ~ "70+",
+  TRUE ~ "Xeta var")]
+
+# Agir hipertoniya var / yox
+klinik[, agir_hipertoniya := ifelse(tezyiq_cat == "Hipertoniya 2", "Ağır hipertoniya var", "Ağır hipertoniya yoxdur")]
+
+# Her qrupda urek-damar olumu payi
+risk = klinik[, .(pasiyent_sayi = .N, olen_sayi = sum(urek_damar_olum)),
+              by = .(yas_qrupu, cins, agir_hipertoniya)][order(yas_qrupu, cins, agir_hipertoniya)]
+risk[, risk_faizi := round(100 * olen_sayi / pasiyent_sayi, 2)]
+
+ggplot(risk, aes(x = cins, y = risk_faizi, fill = agir_hipertoniya)) +
+  geom_col(position = "dodge") +
+  geom_text(aes(label = paste0(risk_faizi, "%")), position = position_dodge(width = 0.9), vjust = -0.4, size = 3) +
+  facet_wrap(~yas_qrupu) +
+  scale_fill_manual(values = c("Ağır hipertoniya yoxdur" = "blue", "Ağır hipertoniya var" = "darkred")) +
+  expand_limits(y = 7) +
+  labs(title = "Ürək-damar ölüm riski yaş, cins və təzyiqlə artır",
+       x = "", y = "Ürək-damar səbəbli ölüm payı (%)", fill = "") +
+  theme_minimal()
+
+kable(risk, col.names = c("Yaş qrupu", "Cins", "Təzyiq", "Pasiyent sayı", "Ürək-damar ölümü", "Risk (%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+#### Risk modeli
+
+```{r risk_modeli, include=TRUE,message=FALSE,warning=FALSE}
+
+# Urek-damar olumu: 1 = olub, 0 = olmayib
+klinik[, olum_01 := as.numeric(urek_damar_olum)]
+
+# Pasiyentleri ikiye bolmek: her 5-ci pasiyent yoxlama qrupuna
+setorder(klinik, ID)
+klinik[, sira := 1:.N]
+oyrenme = klinik[sira %% 5 != 0]
+yoxlama = klinik[sira %% 5 == 0]
+
+# Model
+model_risk = lm(olum_01 ~ yas + cins + sbp + bmi, data = oyrenme)
+summary(model_risk)
+
+# Yoxlama qrupuna risk bali
+yoxlama[, risk_bali := predict(object = model_risk, newdata = yoxlama)]
+
+# Risk balina gore 3 beraber qrup
+hedler = quantile(yoxlama$risk_bali, c(1/3, 2/3))
+
+yoxlama[, risk_qrupu := case_when(
+  risk_bali < hedler[1] ~ "Aşağı risk",
+  risk_bali >= hedler[1] & risk_bali < hedler[2] ~ "Orta risk",
+  risk_bali >= hedler[2] ~ "Yüksək risk",
+  TRUE ~ "Xeta var")]
+
+# Her qrupda faktiki urek-damar olumu
+tab_yoxlama = yoxlama[, .(pasiyent_sayi = .N, olen_sayi = sum(olum_01)), by = risk_qrupu][order(risk_qrupu)]
+tab_yoxlama[, faktiki_risk := round(100 * olen_sayi / pasiyent_sayi, 2)]
+
+ggplot(tab_yoxlama, aes(x = risk_qrupu, y = faktiki_risk)) +
+  geom_col(fill = c("blue", "orange", "red"), width = 0.6) +
+  geom_text(aes(label = paste0(faktiki_risk, "%")), vjust = -0.4, size = 4) +
+  expand_limits(y = 3) +
+  labs(title = "Modelin 'yüksək risk' dediyi pasiyentlərdə ölüm 10 dəfə çoxdur",
+       subtitle = "Yoxlama qrupu: modelin görmədiyi pasiyentlər",
+       x = "Modelin verdiyi risk qrupu", y = "Faktiki ürək-damar ölümü (%)") +
+  theme_minimal()
+
+# Olumlerin hansi risk qrupuna dusduyu
+tab_yoxlama[, olumlerin_payi := round(100 * olen_sayi / sum(olen_sayi))]
+
+ggplot(tab_yoxlama, aes(x = risk_qrupu, y = olumlerin_payi)) +
+  geom_col(fill = c("blue", "orange", "red"), width = 0.6) +
+  geom_text(aes(label = paste0(olumlerin_payi, "%")), vjust = -0.4, size = 4) +
+  expand_limits(y = 80) +
+  labs(title = paste0("Ürək-damar ölümlərinin ", tab_yoxlama[risk_qrupu == "Yüksək risk", olumlerin_payi],
+                      "%-i modelin 'yüksək risk' dediyi qrupdadır"),
+       subtitle = "Hər qrupda pasiyentlərin üçdə biri var",
+       x = "Modelin verdiyi risk qrupu", y = "Ölümlərin payı (%)") +
+  theme_minimal()
+
+kable(tab_yoxlama, col.names = c("Risk qrupu", "Pasiyent sayı", "Ürək-damar ölümü", "Faktiki risk (%)","Ölümlərin payı (%)")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Ürək-damar ölüm riskinə üç amil birlikdə təsir edir:
+- Yaş: risk hər yaş qrupunda artır. 18–44 yaşda 0.5%-dən aşağıdır, 70 yaşdan sonra 6%-ə qədər qalxır.
+- Cins: bütün yaş qruplarında kişilərin riski qadınlardan 2–4 dəfə yüksəkdir.
+- Ağır hipertoniya: 45 yaşa qədər riskə təsir etmir. 45 yaşdan sonra isə riski təxminən 1.6–2 dəfə artırır.
+
+Ən riskli qrup 70 yaşdan yuxarı, ağır hipertoniyası olan kişilərdir (6.18%). Ən az riskli qrup isə 18–44 yaşlı qadınlardır (0.14–0.20%). 45 yaşdan yuxarı kişilərdə təzyiqə nəzarət ürək-damar ölüm riskini azaltmaq üçün ən vacib yoldur.
+
+#### Gözlənilən və faktiki ölüm (yoxlama qrupu)
+
+```{r risk_gozlenilen, include=TRUE,message=FALSE,warning=FALSE, fig.height=6}
+
+# Oyrenme qrupunda her qrupun urek-damar olum payi
+grup_payi = oyrenme[, .(oyrenme_payi = mean(urek_damar_olum)), by = .(yas_qrupu, cins, agir_hipertoniya)]
+
+# Yoxlama qrupunda pasiyent ve faktiki olum sayi
+gozl = yoxlama[, .(pasiyent_sayi = .N, faktiki = sum(urek_damar_olum)), by = .(yas_qrupu, cins, agir_hipertoniya)]
+
+# Gozlenilen olum = yoxlamadaki pasiyent sayi x oyrenmedeki pay
+gozl = left_join(gozl, grup_payi, by = c("yas_qrupu", "cins", "agir_hipertoniya"))
+setDT(gozl)
+gozl[, gozlenilen := round(pasiyent_sayi * oyrenme_payi, 1)]
+
+# Qrafik ucun qrup adi
+gozl[, qrup := paste0(yas_qrupu, ", ", cins, ", ",
+                      ifelse(agir_hipertoniya == "Ağır hipertoniya var", "ağır hipertoniya", "ağır hipertoniya yoxdur"))]
+
+gozl_cemi = sum(gozl$gozlenilen)
+fakt_cemi = sum(gozl$faktiki)
+
+# Uzun forma: her qrup ucun iki setir (gozlenilen ve faktiki)
+gozl_uzun = melt(gozl[, .(qrup, Gözlənilən = gozlenilen, Faktiki = faktiki)],
+                 id.vars = "qrup", variable.name = "tip", value.name = "say")
+
+ggplot(gozl_uzun, aes(x = reorder(qrup, say), y = say)) +
+  geom_line(aes(group = qrup), colour = "gray") +
+  geom_point(aes(colour = tip), size = 3) +
+  coord_flip() +
+  scale_colour_manual(values = c("Gözlənilən" = "darkred", "Faktiki" = "blue")) +
+  labs(title = paste0("Gözlənilən ", round(gozl_cemi), " ölüm, faktiki ", fakt_cemi, " ölüm"),
+       subtitle = "Yoxlama qrupu: modelin görmədiyi pasiyentlər, 12 qrup",
+       x = "", y = "Ürək-damar səbəbli ölüm sayı", colour = "") +
+  theme_minimal() +
+  theme(legend.position = "top")
+
+kable(gozl[, .(qrup, pasiyent_sayi, gozlenilen, faktiki)],
+      col.names = c("Qrup", "Pasiyent sayı", "Gözlənilən", "Faktiki")) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+```
+
+**Şərh.** Risk xəritəsinin proqnoz gücünü yoxlamaq üçün hər qrupun ölüm payı öyrənmə qrupunda hesablandı və yoxlama qrupuna tətbiq edildi. Cəmi 187 ölüm gözlənilirdi, faktiki isə 171 ölüm oldu. Ən böyük qruplarda  proqnoz demək olar ki, tam dəqiqdir. Fərqin əsas hissəsi kiçik qruplardan, xüsusilə 70+ yaşlı kişilərdən gəlir: qrup kiçik olanda bir neçə ölüm də nəticəni xeyli dəyişir.
+
+# 4. Xülasə
+
+## 4.1 Nə etdim
+
+**1. Datanı hazırladım.** Üç cədvəllə işlədim: pasiyentlər (132 607 nəfər), həkim müraciətləri (1.26 milyon) və tibbi ölçmələr (təzyiq, çəki, qan analizləri). Lazımsız sütunları, məsələn ad, ünvan və sənəd nömrələrini sildim. Təkrar yazılmış qeydləri təmizlədim. Hər pasiyentin yaşını hesabladım, insanları yaş qruplarına, müraciətləri isə növlərinə və səbəblərinə görə qruplara böldüm. Tibbi ölçmələrdən 9 əsas göstəricini seçdim və hər pasiyentin ən son ölçməsini götürdüm.
+
+**2. Datanı təsvir etdim.** 
+- **Pasiyentlər:** yaş-cins quruluşunu qurdum, orta və median yaşı hesabladım. Ölənləri yaş və cinsə görə ayırdım, hər yaş qrupunda ölüm payını tapdım. Ölüm səbəblərini və hansı yaşda öldürdüklərini müqayisə etdim.
+- **Müraciətlər:** illər və aylar üzrə müraciət sayını, ən çox rast gəlinən 10 müraciət növünü və 10 səbəbini tapdım. Bir pasiyentin ildə neçə dəfə həkimə gəldiyini yaş və cinsə görə hesabladım.
+- **Həyat yolu:** müraciət səbəblərini 12 qrupa böldüm və hər yaşda hansı səbəbin üstün olduğuna baxdım.
+- **Sağlamlıq vəziyyəti:** yetkinlərin 9 göstəricisini (çəki, təzyiq, qan şəkəri, xolesterin və s.) tibbi hədlərə görə kateqoriyalara böldüm və yaş qrupları üzrə müqayisə etdim.
+
+**3. Datanın keyfiyyətini yoxladım və anomaliyaları tapdım.**
+- **Sildim:** HbA1c analizlərinin hamısı bazaya iki dəfə yazılmışdı, 158 166 təkrarı sildim. Fiziki olaraq mümkün olmayan nəticələri, yəni 0 və ya mənfi olan 74 HbA1c və 32 HDL dəyərini analizdən çıxardım.
+- **Saxladım, amma qeyd etdim:** eyni SSN nömrəsi 9 653 halda 2–4 fərqli adama verilib, ona görə pasiyentləri SSN ilə yox, ID ilə tanıdım. Qeydiyyatda olmayan 260 pasiyentin 2 620 müraciəti var, ölüm tarixindən sonra isə 115 müraciət yazılıb. 4%-dən aşağı olan 6 052 HbA1c nəticəsi qeyri-adidir, amma mümkündür.
+- **Outlier-ləri IQR metodu ilə tapdım, amma silmədim:** onların çoxu xəstə insanların real dəyərləridir, silsəydim ən riskli pasiyentləri itirərdim.
+- **Datanın süni olduğunu göstərən izlər tapdım:** təzyiq heç vaxt 100/70-dən aşağı düşmür, uşaqların təzyiqi hər yaşda təxminən 120/80-dir,  tənəffüs yolu infeksiyaları qışda artmır.
+- **Fevraldakı anomaliyanı z-score ilə tapdım və səbəbini yoxladım:** müraciət azalmayıb, sadəcə fevral qısa aydır.
+
+**4. Fərziyyələri yoxladım.** Datada gördüyüm 5 fərqin həqiqi olub-olmadığını statistik testlərlə yoxladım.
+
+**5. Proqnoz verdim.** 2017-ci ilin qalan aylarında neçə müraciət olacağını və kimin ürək-damar xəstəliyindən ölmək riskinin yüksək olduğunu təxmin etdim. Hər iki proqnozu modelin görmədiyi data üzərində yoxladım.
+
+## 4.2 Əsas nəticələr
+
+**Pasiyentlər və ölüm:**
+
+- Pasiyentlərin orta yaşı 43-dür, kişi və qadınların sayı bərabərdir.
+- Ölənlərin orta ölüm yaşı 57-dir. Qadınlar kişilərdən orta hesabla 2 il çox yaşayır.
+- 80 yaşa qədər hər yaşda kişilər qadınlardan daha çox ölür, 80 yaşdan sonra isə qadınlar.
+- Səbəbi məlum olan ölümlərin 60%-i ağciyər xəstəlikləri ilə bağlıdır. İnfarkt və ağciyər xərçəngi insanları ən erkən, təxminən 51–54 yaşda aparır.
+
+ **Həkimə müraciətlər:**
+
+- Müraciətlərin sayı 7 il ərzində dəyişməyib: ildə təxminən 179 min, ayda təxminən 14 900.
+- Müraciətlərin 68%-i adi həkim qəbuludur.
+- Bir insan ildə orta hesabla 2 dəfə həkimə gəlir. Amma 20–29 yaşlı qadınlar eyni yaşlı kişilərdən 2 dəfə çox gəlir. Bunun əsas səbəbi hamiləlikdir.
+- Hər yaşın öz müraciət səbəbi var: uşaqlıqda soyuqdəymə və astma, 20–29 yaşda hamiləlik, 50–59 yaşda xərçəng, 80 yaşdan sonra yıxılma, sınıq və yaddaş pozuntusu (Alzheimer).
+
+ **Yetkinlərin sağlamlığı:**
+
+- Yetkinlərin **62%-ində piylənmə (BMI ≥ 30)** var. 50–59 yaşda bu rəqəm demək olar ki, hamıdır: 98.5%.
+- **74%-inin təzyiqi normadan yüksəkdir.**
+- HbA1c (qan şəkəri) yoxlanılanların **83%-i diabetə yaxın vəziyyətdədir** (prediabet, HbA1c 5.7–6.4).
+- Piylənməsi olanlarda diabet 2 dəfə çox rast gəlinir.
+- Qanda yağ və xolesterin isə gözləniləndən fərqli olaraq əksər insanlarda normaldır.
+
+ **Datada tapılan səhvlər və qəribəliklər:**
+
+- **15 növ problem tapdım.** Məsələn: HbA1c (qan şəkəri) analizlərinin hamısı bazaya iki dəfə yazılıb (158 166 təkrar); bəzi analizlərin nəticəsi sıfırdır, bu isə canlı insanda mümkün deyil; eyni sənəd nömrəsi bir neçə fərqli adama verilib; 260 nəfərin müraciəti var, amma özləri bazada yoxdur.
+- **Data real həyata uyğun gəlmir.** Təzyiq heç vaxt müəyyən həddən aşağı və ya yuxarı düşmür, körpələrin təzyiqi böyüklərinki ilə eynidir. ABŞ-ın rəsmi səhiyyə statistikası ilə müqayisə etdim: real həyatda təzyiq və diabet yaşla artır, bu datada isə artmır. Qışda soyuqdəymə də çoxalmır.
+- **Fevral "anomaliyası" əslində təqvimdir.** Fevralda müraciətlər azdır, amma səbəb sadəcə ayın qısa olmasıdır: gündəlik saya baxanda fevral digər aylardan fərqlənmir.
+
+Bu qəribəliklər datanın sintetik olduğunu göstərir.
+
+ **Fərziyyələr:**
+
+| Fərziyyə | Nəticə |
+|---|---|
+| 1. Qadınlar kişilərdən daha uzun yaşayır | **Təsdiqləndi:** 58.1 və 56.1 yaş |
+| 2. Piylənməsi olanlar daha çox ölür | **Təsdiqlənmədi:** 8.5% və 9.1%, yəni əksinə |
+| 3. Kişilər ürək-damar xəstəliyindən daha çox ölür | **Təsdiqləndi:** 42.7% və 21.1% |
+| 4. Təzyiqi yüksək olanlarda diabet daha çoxdur | **Qismən təsdiqləndi:** yalnız təzyiq çox yüksək olanda (18.1% və 7.3%) |
+| 5. Ölüm yaşı ölüm səbəbinə görə fərqlənir | **Təsdiqləndi:** ANOVA, p < 0.001 |
+
+**Proqnoz :**
+
+- **Müraciət sayı.** 2017-ci ildə təxminən **180 026 müraciət** gözlənilir. Bu, 2016-cı il qədərdir, yəni xəstəxanaya əlavə həkim və ya yer lazım deyil. Proqnozu yoxladım: keçmiş aylar üçün **99.4% düz** çıxdı.
+- **Ürək-damar ölüm riski.** Ən çox risk altında olanlar 70 yaşdan yuxarı, təzyiqi yüksək olan kişilərdir. Onların riski gənc qadınlardan **44 dəfə** çoxdur.
+
+**Ən vacib tapıntı.** Pasiyentləri risklərinə görə 3 bərabər qrupa böldüm. Ürək-damar xəstəliyindən ölənlərin 71%-i ən riskli qrupdan çıxdı. Yəni həkimlər əvvəlcə bu qrupa diqqət yetirsələr, ölümlərin çoxunun qarşısını ala bilərlər.
+
+## 4.3 Tövsiyələr
+
+**Məlumat bazası üçün:**
+
+1. Eyni analizin iki dəfə yazılmasının qarşısını almaq.
+2. Mümkün olmayan nəticələrin, məsələn sıfır HbA1c nəticəsinin, bazaya yazılmasını bloklamaq.
+3. Hər insanın sənəd nömrəsinin yalnız ona aid olduğunu yoxlamaq.
+4. Bazada olmayan pasiyentə müraciət yazmağa icazə verməmək.
+5. Ölüm səbəbini mütləq doldurulmalı sahə etmək: indi ölümlərin 58%-ində səbəb yazılmayıb.
+
+**Səhiyyə üçün**:
+
+6. Profilaktik yoxlamaları ilk növbədə modelin "yüksək risk" dediyi insanlara yönəltmək.
+7. 45 yaşdan yuxarı kişilərdə təzyiqi müntəzəm yoxlamaq.
+8. 40–69 yaşlı insanlar üçün çəki nəzarəti proqramları təşkil etmək.
+9. Piylənməsi və yüksək təzyiqi olanlara qan şəkəri analizi təyin etmək.
+10. Gündə təxminən 490 müraciətə görə iş planlaşdırmaq, gənc qadınlar üçün hamiləlik xidmətlərini gücləndirmək.
+
+**Gələcək araşdırmalar üçün:**
+
+11. Eyni təhlili real data ilə təkrarlamaq.
+12. Risk modelini daha dəqiq üsulla qurmaq.
+13. İnsanların sağlamlığının illər ərzində necə dəyişdiyini izləmək.
+14. Datada olan, amma istifadə etmədiyim böyrək və ağciyər analizlərini də əlavə etmək.
+
+## 4.4 Məhdudiyyətlər
+
+- **Data sintetikdir.** Data real pasiyentlərdən yox, Synthea proqramı ilə yaradılıb. Ona görə bəzi göstəricilər real əhalidən fərqlənir: məsələn, təzyiq yaşla artmır, soyuqdəymə qışda çoxalmır. Nəticələri real insanlara birbaşa aid etmək olmaz. Proqnozun bu qədər dəqiq çıxması da qismən buna görədir, çünki real xəstəxanada qrip epidemiyası və mövsüm dəyişiklikləri olur.
+- **Analizlər hamıda edilməyib.** Qan şəkəri yetkinlərin yalnız 30%-ində yoxlanılıb, gənclərdə isə cəmi 8%-ində. Ona görə bəzi faizlər yalnız yoxlanılan insanlara aiddir.
+- **Ölüm səbəbi hər kəs üçün məlum deyil.** Ölümlərin yalnız 42%-ində səbəb yazılıb.
+- **Əlaqə səbəb demək deyil.** İki şeyin birlikdə rast gəlinməsi birinin digərinə səbəb olduğunu sübut etmir.
