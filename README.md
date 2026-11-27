@@ -76,4 +76,4 @@ The data is synthetic, so the methods are reliable but the clinical numbers do n
 
 Bu, Code Academy Data Analitika kursunun yekun layihəsidir. Sintetik xəstəxana datasını (132 607 pasiyent, 1 263 669 müraciət, 7 il) R ilə təhlil etdim: deskriptiv təhlil, 15 data keyfiyyəti problemi və anomaliyalar, 5 fərziyyə (t-test, chi-square, ANOVA), 2017-ci il üçün müraciət proqnozu, ürək-damar ölüm riski və Shiny dashboard. Əsas nəticə: müraciət sayı 7 il ərzində sabitdir, ən riskli qrup isə 70 yaşdan yuxarı, ağır hipertoniyası olan kişilərdir.
 
-**Hazırladı:** Ülkər Bayramova · [LinkedIn](www.linkedin.com/in/ulkar-bayramova-79bbb0345) · [GitHub](https://github.com/ulker111)
+**Hazırladı:** Ülkər Bayramova · [LinkedIn](https://www.linkedin.com/in/ulkar-bayramova-79bbb0345) · [GitHub](https://github.com/ulker111)
